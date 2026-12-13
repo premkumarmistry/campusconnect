@@ -1,0 +1,101 @@
+:root {
+  font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --ink: #111b29;
+  --muted: #526174;
+  --canvas: #f4f6f8;
+  --border: #dde4eb;
+  --accent: #285783;
+  --accent-strong: #204565;
+  --accent-soft: #eaf1f8;
+  --radius: 1rem;
+  --shadow: 0 2px 8px #17253608;
+  --settle: cubic-bezier(.2, .75, .22, 1);
+}
+
+body { background: var(--canvas); }
+.portal { min-height: 100dvh; }
+h1, h2, h3, .brand-wordmark strong, .auth-feature-title {
+  font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+}
+.site-header { background: var(--surface); }
+.portal-navigation { padding-inline: .9rem; }
+.portal--staff .portal-navigation, .auth-feature { background: var(--ink); }
+.portal-menu a { gap: .65rem; transition: transform 180ms var(--settle); }
+.portal-menu a[aria-current="page"] { font-weight: 800; }
+.portal-menu a:active, .primary:active:not(:disabled), .secondary:active:not(:disabled) { transform: scale(.97); }
+.portal--staff .portal-menu a[aria-current="page"],
+.portal--staff .portal-menu a:hover { background: #284059; }
+.primary, .secondary, .text-button { transition: transform 180ms var(--settle); }
+input, select, textarea { border-color: #b4c0cd; }
+:focus-visible { outline-color: var(--accent); }
+.empty-state { background: var(--surface); }
+.page-heading, .job-detail-heading { letter-spacing: -.018em; }
+.page-heading p, .auth-feature-copy > p:last-child { max-width: 65ch; }
+.auth-photo { border-radius: 1.25rem; }
+.auth-panel { animation: portal-enter 440ms var(--settle) both; }
+.profile-banner { background: var(--accent-soft); border-color: var(--border); }
+.profile-checklist { border-color: var(--border); }
+.report-metrics dd, .records-table td { font-variant-numeric: tabular-nums; }
+.records-table tbody tr:hover { background: #f6f9fc; }
+
+.explore-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(14rem, 1fr);
+  align-items: end;
+  gap: 1.5rem;
+  margin-bottom: 1.7rem;
+  padding: clamp(1.25rem, 3vw, 2.25rem);
+  border: 1px solid var(--border);
+  border-radius: 1.4rem;
+  background: var(--surface);
+}
+.explore-hero h1 {
+  font-size: clamp(2rem, 4vw, 3.35rem);
+  line-height: 1.1;
+  letter-spacing: -.055em;
+}
+.explore-hero p { margin-top: .65rem; color: var(--muted); }
+.explore-photo { width: 1.8em; height: .8em; margin-inline: .06em; vertical-align: -.08em; object-fit: cover; border-radius: .25em; }
+.explore-hero .discovery-search { width: 100%; margin: 0; }
+.explore-hero input { min-height: 3rem; background: var(--canvas); }
+.discovery-heading { margin-bottom: .95rem; }
+.job-card { transition: transform 180ms var(--settle); }
+.job-card:hover { transform: translateY(-2px); }
+.deadline-reminder { color: #9f352d; }
+
+@keyframes portal-enter {
+  from { opacity: 0; transform: translateY(9px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes portal-indicator {
+  50% { opacity: .45; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .explore-hero, .page-heading, .profile-banner, .job-detail-content, .job-detail-sidebar {
+    animation: portal-enter 360ms var(--settle) both;
+  }
+  .job-list > li, .opportunity-timeline > li, .roster-list > li, .records-table tbody > tr {
+    animation: portal-enter 320ms var(--settle) both;
+  }
+  :is(.job-list, .opportunity-timeline, .roster-list, .records-table tbody) > :nth-child(2) { animation-delay: 32ms; }
+  :is(.job-list, .opportunity-timeline, .roster-list, .records-table tbody) > :nth-child(3) { animation-delay: 64ms; }
+  :is(.job-list, .opportunity-timeline, .roster-list, .records-table tbody) > :nth-child(4) { animation-delay: 96ms; }
+  :is(.job-list, .opportunity-timeline, .roster-list, .records-table tbody) > :nth-child(n+5) { animation-delay: 128ms; }
+  .portal-menu [aria-current="page"] .portal-menu-icon {
+    animation: portal-indicator 3.5s ease-in-out infinite;
+  }
+}
+@media (max-width: 767px) {
+  .explore-hero { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .explore-hero h1 { display: flex; flex-wrap: wrap; align-items: center; gap: .12em; }
+  .explore-photo { order: 1; margin-inline-start: .15em; }
+  .portal-navigation, .portal--staff .portal-navigation { background: var(--ink); box-shadow: 0 8px 24px #111b2938; }
+  .portal-menu a[aria-current="page"], .portal--staff .portal-menu a[aria-current="page"] {
+    background: #284059; border-color: #6f8fae; box-shadow: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-panel { animation: none; }
+  .portal-menu a, .primary, .secondary, .text-button, .job-card { transition: none; }
+  .portal-menu a:active, .primary:active:not(:disabled), .secondary:active:not(:disabled), .job-card:hover { transform: none; }
+}

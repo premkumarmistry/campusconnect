@@ -1,0 +1,350 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function ownsAccount(uid) {
+      return request.auth != null && request.auth.uid == uid
+        && request.auth.token.email_verified == true;
+    }
+
+    function rosterEntry(uid) {
+      return /databases/$(database)/documents/memberships/$(uid);
+    }
+
+    function approvedStudent(uid) {
+      return ownsAccount(uid) && exists(rosterEntry(uid))
+        && get(rosterEntry(uid)).data.active == true
+        && get(rosterEntry(uid)).data.role == 'student'
+        && get(rosterEntry(uid)).data.collegeId is string
+        && get(rosterEntry(uid)).data.collegeId.size() > 0
+        && get(rosterEntry(uid)).data.email == request.auth.token.email;
+    }
+
+    function requestEntry(uid) {
+      return /databases/$(database)/documents/studentRequests/$(uid);
+    }
+
+    function rosterAdmin(collegeId) {
+      let admin = get(rosterEntry(request.auth.uid)).data;
+      return request.auth.token.email_verified == true
+        && admin.active == true
+        && admin.role == 'admin'
+        && admin.email == request.auth.token.email
+        && admin.collegeId is string && admin.collegeId.size() > 0
+        && admin.collegeId == collegeId;
+    }
+
+    function canApproveStudent(uid, data) {
+      let pending = get(requestEntry(uid)).data;
+      return data.keys().hasAll(['active', 'collegeId', 'email', 'role'])
+        && data.keys().hasOnly(['active', 'collegeId', 'email', 'role'])
+        && rosterAdmin(data.collegeId)
+        && uid != request.auth.uid
+        && data.active == true
+        && data.role == 'student'
+        && data.collegeId == pending.collegeId
+        && data.email == pending.email
+        && pending.get('emailVerified', true) == true
+        && !existsAfter(requestEntry(uid));
+    }
+
+    function validText(value, maxLength) {
+      return value is string && value.size() <= maxLength
+        && value.matches('.*[^\\s].*');
+    }
+
+    function completeProfile(data) {
+      let fields = ['name', 'eligibilityNumber', 'campus', 'contactNumber', 'email', 'program', 'semester', 'branch', 'batch', 'updatedAt'];
+      let semesters = {'BTech': 8, 'MTech': 4, 'BBA': 6, 'MBA': 4, 'BDesign': 6, 'MDesign': 8};
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+        && validText(data.name, 100)
+        && validText(data.eligibilityNumber, 40)
+        && data.campus in ['Thane', 'Kharghar', 'Pune', 'Nagpur']
+        && data.contactNumber is string && data.contactNumber.matches('^[+]?[0-9]{7,15}$')
+        && data.email == request.auth.token.email
+        && data.program is string && data.program in semesters
+        && data.semester is int && data.semester >= 1 && data.semester <= semesters[data.program]
+        && validText(data.branch, 80)
+        && data.batch is int && data.batch >= 2000 && data.batch <= 2100;
+    }
+
+    function validProfile(data) {
+      let year = (request.time + duration.value(330, 'm')).year();
+      return completeProfile(data) && data.batch >= year && data.batch <= year + 4
+        && data.updatedAt == request.time;
+    }
+
+    function studentProfileComplete(uid) {
+      let profile = /databases/$(database)/documents/students/$(uid);
+      return completeProfile(get(profile).data)
+        && exists(/databases/$(database)/documents/students/$(uid)/attachments/photo)
+        && exists(/databases/$(database)/documents/students/$(uid)/attachments/resume);
+    }
+
+    function jobStaff(collegeId) {
+      let member = get(rosterEntry(request.auth.uid)).data;
+      return request.auth.token.email_verified == true
+        && member.email == request.auth.token.email
+        && member.active == true
+        && member.collegeId == collegeId
+        && member.role in ['admin', 'coordinator'];
+    }
+
+    function validJobDraft(data) {
+      let fields = ['company', 'title', 'jobType', 'location', 'deadline',
+        'destinationUrl', 'sourceText', 'createdBy', 'updatedAt', 'version'];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['summary', 'eligibleCampus', 'eligibleYear']))
+        && data.company is string && data.company.size() <= 120
+        && data.title is string && data.title.size() <= 160
+        && data.jobType in ['', 'Full-time', 'Internship', 'Apprenticeship']
+        && data.location is string && data.location.size() <= 120
+        && data.deadline is string
+        && (data.deadline == '' || data.deadline.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+        && data.destinationUrl is string && data.destinationUrl.size() <= 2048
+        && data.destinationUrl.matches('^https://([a-z0-9-]+\\.)+[a-z]{2,63}(:[0-9]{1,5})?([/?#][^\\s]*)?$')
+        && !data.destinationUrl.matches('^https://[^/?#]+\\.(localhost|local|internal|test|invalid|example)(:[0-9]{1,5})?([/?#].*)?$')
+        && data.sourceText is string && data.sourceText.size() <= 12000
+        && data.sourceText.matches('(?s).*[^\\s].*')
+        && data.get('summary', '') is string && data.get('summary', '').size() <= 4000
+        && data.get('eligibleCampus', '') in ['', 'Thane', 'Kharghar', 'Pune', 'Nagpur']
+        && data.get('eligibleYear', '') is string
+        && data.get('eligibleYear', '').matches('^($|20[0-9]{2}$|2100$)')
+        && data.updatedAt == request.time
+        && data.version is int;
+    }
+
+    function noLinks(text) {
+      return !text.matches('(?is).*(://|www[.]).*');
+    }
+
+    function publishedJob(collegeId, jobId) {
+      return /databases/$(database)/documents/colleges/$(collegeId)/publishedJobs/$(jobId);
+    }
+
+    function jobDestination(collegeId, jobId) {
+      return /databases/$(database)/documents/colleges/$(collegeId)/jobDestinations/$(jobId);
+    }
+
+    function jobInterest(collegeId, jobId, uid) {
+      return /databases/$(database)/documents/colleges/$(collegeId)/publishedJobs/$(jobId)/interests/$(uid);
+    }
+
+    function jobLinkRequest(collegeId, jobId, uid) {
+      return /databases/$(database)/documents/colleges/$(collegeId)/publishedJobs/$(jobId)/linkRequests/$(uid);
+    }
+
+    function validPublication(collegeId, jobId, data) {
+      let draft = getAfter(/databases/$(database)/documents/colleges/$(collegeId)/jobDrafts/$(jobId)).data;
+      let destination = getAfter(jobDestination(collegeId, jobId)).data;
+      let fields = ['company', 'title', 'jobType', 'location', 'deadline', 'summary', 'version', 'publishedAt', 'applicationEnabled'];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['eligibleCampus', 'eligibleYear']))
+        && jobId.matches('^[A-Za-z0-9]{20}$')
+        && data.version == draft.version && data.publishedAt == request.time
+        && data.applicationEnabled == true
+        && destination.version == data.version && destination.updatedAt == request.time
+        && validText(data.company, 120) && data.company == draft.company
+        && validText(data.title, 160) && data.title == draft.title
+        && data.jobType == draft.jobType && data.location == draft.location
+        && data.deadline == draft.deadline && data.summary == draft.get('summary', '')
+        && data.get('eligibleCampus', '') == draft.get('eligibleCampus', '')
+        && data.get('eligibleYear', '') == draft.get('eligibleYear', '')
+        && noLinks(data.company) && noLinks(data.title) && noLinks(data.location) && noLinks(data.summary);
+    }
+
+    function deadlineMatches(date, closesAt) {
+      let parts = date.split('-');
+      return date == '' ? closesAt == null
+        : closesAt == timestamp.date(int(parts[0]), int(parts[1]), int(parts[2])) + duration.value(1110, 'm');
+    }
+
+    function validDestination(collegeId, jobId, data) {
+      let draft = getAfter(/databases/$(database)/documents/colleges/$(collegeId)/jobDrafts/$(jobId)).data;
+      let publication = getAfter(publishedJob(collegeId, jobId)).data;
+      let fields = ['url', 'version', 'closesAt', 'updatedAt'];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+        && data.url == draft.destinationUrl && data.version == draft.version
+        && data.updatedAt == request.time && publication.publishedAt == request.time
+        && publication.version == data.version && publication.applicationEnabled == true
+        && deadlineMatches(draft.deadline, data.closesAt);
+    }
+
+    function applicationOpen(collegeId, jobId, destination) {
+      let publication = get(publishedJob(collegeId, jobId)).data;
+      return publication.applicationEnabled == true && publication.version == destination.version
+        && publication.get('closedAt', null) == null
+        && eligibleForPublication(publication)
+        && (destination.closesAt == null || request.time < destination.closesAt);
+    }
+
+    function eligibleForPublication(publication) {
+      let campus = publication.get('eligibleCampus', '');
+      let year = publication.get('eligibleYear', '');
+      return (campus == '' && year == '') || matchesEligibility(campus, year);
+    }
+
+    function matchesEligibility(campus, year) {
+      let profile = get(/databases/$(database)/documents/students/$(request.auth.uid)).data;
+      return (campus == '' || campus == profile.campus)
+        && (year == '' || int(year) == profile.batch);
+    }
+
+    function studentAtCollege(collegeId, uid) {
+      return approvedStudent(uid) && get(rosterEntry(uid)).data.collegeId == collegeId
+        && studentProfileComplete(uid);
+    }
+
+    function validInterest(collegeId, jobId, uid, data) {
+      let destination = get(jobDestination(collegeId, jobId)).data;
+      return data.keys().hasOnly(['email'])
+        && data.email is string
+        && data.email == request.auth.token.email
+        && getAfter(studentOpportunity(collegeId, uid, jobId)).data.recordedAt == request.time
+        && applicationOpen(collegeId, jobId, destination);
+    }
+
+    function studentOpportunity(collegeId, uid, jobId) {
+      return /databases/$(database)/documents/colleges/$(collegeId)/studentHistories/$(uid)/opportunities/$(jobId);
+    }
+
+    function canReadStudentProfile(uid) {
+      let member = get(rosterEntry(uid)).data;
+      return member.role == 'student' && rosterAdmin(member.collegeId);
+    }
+
+    function canReadPublishedJobs(collegeId) {
+      return jobStaff(collegeId)
+        || studentAtCollege(collegeId, request.auth.uid);
+    }
+
+    match /memberships/{uid} {
+      allow get: if ownsAccount(uid) || (request.auth != null && resource.data.role == 'student'
+        && rosterAdmin(resource.data.collegeId));
+      allow list: if request.auth != null && request.query.limit <= 50
+        && resource.data.role == 'student' && resource.data.active == true
+        && rosterAdmin(resource.data.collegeId);
+      allow create: if request.auth != null
+        && canApproveStudent(uid, request.resource.data);
+    }
+
+    match /studentRequests/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow list: if request.auth != null && request.query.limit <= 50
+        && rosterAdmin(resource.data.collegeId);
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && !exists(rosterEntry(uid))
+        && request.resource.data.keys().hasAll(['collegeId', 'email', 'emailVerified'])
+        && request.resource.data.keys().hasOnly(['collegeId', 'email', 'emailVerified'])
+        && request.resource.data.collegeId == 'rtmssu'
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.emailVerified == request.auth.token.email_verified;
+      allow delete: if request.auth != null && rosterAdmin(resource.data.collegeId)
+        && !exists(rosterEntry(uid))
+        && getAfter(rosterEntry(uid)).data.role == 'student'
+        && getAfter(rosterEntry(uid)).data.active == true
+        && getAfter(rosterEntry(uid)).data.collegeId == resource.data.collegeId
+        && getAfter(rosterEntry(uid)).data.email == resource.data.email;
+    }
+
+    match /students/{uid} {
+      allow get: if approvedStudent(uid) || (request.auth != null && canReadStudentProfile(uid));
+      allow create, update: if approvedStudent(uid) && validProfile(request.resource.data);
+
+      match /attachments/{kind} {
+        allow get: if kind in ['photo', 'resume']
+          && (approvedStudent(uid) || (request.auth != null && canReadStudentProfile(uid)));
+        allow create, update: if approvedStudent(uid)
+          && request.resource.data.keys().hasOnly(['content', 'contentType'])
+          && request.resource.data.content is bytes && request.resource.data.content.size() > 0
+          && ((kind == 'photo' && request.resource.data.content.size() <= 262144
+              && request.resource.data.contentType in ['image/jpeg', 'image/png', 'image/webp'])
+            || (kind == 'resume' && request.resource.data.content.size() <= 768000
+              && request.resource.data.contentType == 'application/pdf'));
+        allow delete: if kind in ['photo', 'resume'] && approvedStudent(uid);
+      }
+    }
+
+    match /colleges/{collegeId}/jobDrafts/{draftId} {
+      allow get: if request.auth != null && jobStaff(collegeId);
+      allow list: if request.auth != null && request.query.limit <= 30 && jobStaff(collegeId);
+      allow create: if request.auth != null && jobStaff(collegeId)
+        && validJobDraft(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.version == 1;
+      allow update: if request.auth != null && jobStaff(collegeId)
+        && validJobDraft(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.version == resource.data.version + 1;
+    }
+
+    match /colleges/{collegeId}/publishedJobs/{jobId} {
+      allow get: if request.auth != null && canReadPublishedJobs(collegeId);
+      allow list: if request.auth != null && request.query.limit <= 50 && canReadPublishedJobs(collegeId);
+      allow create: if request.auth != null && jobStaff(collegeId)
+        && validPublication(collegeId, jobId, request.resource.data);
+      allow update: if request.auth != null && jobStaff(collegeId)
+        && resource.data.get('closedAt', null) == null
+        && ((request.resource.data.diff(resource.data).affectedKeys().hasOnly(['closedAt'])
+            && request.resource.data.closedAt == request.time)
+          || (validPublication(collegeId, jobId, request.resource.data)
+            && (request.resource.data.version > resource.data.version
+              || (request.resource.data.version == resource.data.version && !resource.data.get('applicationEnabled', false)))));
+
+      match /interests/{uid} {
+        allow get: if studentAtCollege(collegeId, uid);
+        allow list: if request.auth != null && request.query.limit <= 50 && rosterAdmin(collegeId);
+        allow create: if studentAtCollege(collegeId, uid)
+          && validInterest(collegeId, jobId, uid, request.resource.data);
+      }
+
+      match /linkRequests/{uid} {
+        allow get: if studentAtCollege(collegeId, uid);
+        allow list: if request.auth != null && request.query.limit <= 50 && rosterAdmin(collegeId);
+        allow create: if studentAtCollege(collegeId, uid)
+          && exists(jobInterest(collegeId, jobId, uid))
+          && applicationOpen(collegeId, jobId, get(jobDestination(collegeId, jobId)).data)
+          && request.resource.data.keys().hasOnly(['requestedAt'])
+          && request.resource.data.requestedAt == request.time;
+      }
+
+      match /reportExports/{exportId} {
+        allow create: if request.auth != null && rosterAdmin(collegeId)
+          && exists(publishedJob(collegeId, jobId))
+          && request.resource.data.keys().hasOnly(['exportedBy', 'exportedAt', 'rowCount', 'statusFilter'])
+          && request.resource.data.exportedBy == request.auth.uid
+          && request.resource.data.exportedAt == request.time
+          && request.resource.data.rowCount is int && request.resource.data.rowCount > 0
+          && request.resource.data.statusFilter in ['all', 'requested', 'unrecorded'];
+      }
+    }
+
+    match /colleges/{collegeId}/studentHistories/{uid}/opportunities/{jobId} {
+      allow get: if studentAtCollege(collegeId, uid);
+      allow list: if request.query.limit <= 20 && studentAtCollege(collegeId, uid);
+      allow create: if studentAtCollege(collegeId, uid)
+        && request.resource.data.keys().hasOnly(['recordedAt'])
+        && request.resource.data.recordedAt == request.time
+        && !exists(jobInterest(collegeId, jobId, uid))
+        && existsAfter(jobInterest(collegeId, jobId, uid));
+    }
+
+    match /colleges/{collegeId}/studentHistories/{uid}/bookmarks/{jobId} {
+      allow get, delete: if studentAtCollege(collegeId, uid);
+      allow list: if request.query.limit <= 20 && studentAtCollege(collegeId, uid);
+      allow create: if studentAtCollege(collegeId, uid)
+        && exists(publishedJob(collegeId, jobId))
+        && request.resource.data.keys().hasOnly(['recordedAt'])
+        && request.resource.data.recordedAt == request.time;
+    }
+
+    match /colleges/{collegeId}/jobDestinations/{jobId} {
+      allow get: if request.auth != null && (
+        jobStaff(collegeId)
+        || (studentAtCollege(collegeId, request.auth.uid)
+          && exists(jobInterest(collegeId, jobId, request.auth.uid))
+          && exists(jobLinkRequest(collegeId, jobId, request.auth.uid))
+          && applicationOpen(collegeId, jobId, resource.data))
+      );
+      allow create, update: if request.auth != null && jobStaff(collegeId)
+        && validDestination(collegeId, jobId, request.resource.data);
+    }
+  }
+}

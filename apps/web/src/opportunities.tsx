@@ -1,0 +1,257 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { collection, doc, getDoc, getDocs, limit, orderBy, query, startAfter,
+  type DocumentData, type QueryDocumentSnapshot } from 'firebase/firestore/lite';
+import { ApplicationAccess } from './application-access';
+import { JobBookmark } from './job-bookmark';
+import type { Identity } from './firebase';
+import { formatDeadline, type Job } from './jobs';
+import { CareersPhoto, EmptyState, Notice } from './ui';
+
+type StudentEligibility = { campus?: string; batch: number };
+
+export function matchesEligibility(job: Job, profile: StudentEligibility) {
+  return (!job.eligibleCampus || job.eligibleCampus === profile.campus) && (!job.batch || job.batch === profile.batch);
+}
+
+export function Explore({ listings, pagination, profile }: {
+  listings: Job[]; pagination?: ReactNode; profile?: StudentEligibility;
+}) {
+  const [query, setQuery] = useState('');
+  const [type, setType] = useState('');
+  const [branch, setBranch] = useState('');
+  const [batch, setBatch] = useState('');
+  const [sort, setSort] = useState('newest');
+  const [showFilters, setShowFilters] = useState(false);
+  const [eligibleOnly, setEligibleOnly] = useState(false);
+  const branches = [...new Set(listings.flatMap((job) => job.branches))].sort();
+  const types = [...new Set(listings.map((job) => job.type).filter(Boolean))].sort();
+  const batches = [...new Set(listings.flatMap((job) => job.batch === undefined ? [] : [job.batch]))].sort();
+
+  const searchTerms = query.toLowerCase().trim().split(/\s+/);
+  const results = listings.filter((job) => {
+    const text = [job.title, job.company, job.location].join(' ').toLowerCase();
+    return searchTerms.every((term) => text.includes(term))
+      && (!type || job.type === type)
+      && (!branch || job.branches.includes(branch))
+      && (!eligibleOnly || !profile || matchesEligibility(job, profile))
+      && (!batch || String(job.batch) === batch);
+  }).sort((first, second) => sort === 'deadline'
+    ? (first.deadlineAt ? Date.parse(first.deadlineAt) : Number.MAX_SAFE_INTEGER)
+      - (second.deadlineAt ? Date.parse(second.deadlineAt) : Number.MAX_SAFE_INTEGER)
+    : Date.parse(second.publishedAt) - Date.parse(first.publishedAt));
+
+  function clearFilters() {
+    setQuery('');
+    setType('');
+    setBranch('');
+    setBatch('');
+    setEligibleOnly(false);
+  }
+
+  return (
+    <>
+      <section className="explore-hero">
+      <div><h1>Explore <CareersPhoto className="explore-photo" /> opportunities</h1>
+        <p>Find jobs and internships shared by your placement cell.</p>
+      </div>
+      <label className="discovery-search">Search opportunities
+        <input type="search" placeholder="Search by company, role, or location…" value={query}
+          onChange={(event) => setQuery(event.target.value)} />
+      </label>
+      </section>
+      <header className="results-heading discovery-heading">
+        <div><h2>Job listings</h2>
+          <p aria-live="polite">{results.length} {results.length === 1 ? 'opportunity' : 'opportunities'}</p></div>
+        <label className="sort">Sort by
+          <select value={sort} onChange={(event) => setSort(event.target.value)}>
+            <option value="newest">Latest posted</option>
+            <option value="deadline">Earliest deadline</option>
+          </select>
+        </label>
+      </header>
+      <div className="workspace">
+        <aside className="filters" aria-labelledby="filters-title">
+          <div className="filter-heading">
+            <h2 id="filters-title">Filters</h2>
+            <button type="button" className="secondary mobile-filter-toggle" aria-expanded={showFilters}
+              aria-controls="opportunity-filters" onClick={() => setShowFilters((value) => !value)}>
+              {showFilters ? 'Hide filters' : 'Show filters'}
+            </button>
+            <button type="button" className="text-button" onClick={clearFilters}>Reset all</button>
+          </div>
+          <div id="opportunity-filters" className={showFilters ? 'filter-controls filter-controls--open' : 'filter-controls'}>
+          {profile && <label className="eligible-toggle">Eligible jobs only
+            <input type="checkbox" checked={eligibleOnly} onChange={(event) => setEligibleOnly(event.target.checked)} />
+          </label>}
+          <label>Opportunity type
+            <select value={type} onChange={(event) => setType(event.target.value)}>
+              <option value="">All types</option>
+              {types.map((value) => <option key={value}>{value}</option>)}
+            </select>
+          </label>
+          {branches.length > 0 && <label>Branch
+            <select value={branch} onChange={(event) => setBranch(event.target.value)}>
+              <option value="">All branches</option>
+              {branches.map((value) => <option key={value}>{value}</option>)}
+            </select>
+          </label>}
+          {batches.length > 0 && <label>Graduation year
+            <select value={batch} onChange={(event) => setBatch(event.target.value)}>
+              <option value="">All years</option>
+              {batches.map((value) => <option key={value}>{value}</option>)}
+            </select>
+          </label>}
+          </div>
+        </aside>
+        <section className="results" aria-label="Opportunities">
+          {results.length === 0 && <EmptyState title={listings.length
+            ? 'No opportunities match your search and filters.'
+            : 'No jobs have been published yet.'}
+            action={listings.length > 0 ? <button className="secondary" onClick={clearFilters}>Clear filters</button> : undefined} />}
+          <ul className="job-list">
+            {results.map((job) => <JobCard key={job.token} job={job}
+              eligible={profile ? matchesEligibility(job, profile) : undefined} />)}
+          </ul>
+          {pagination}
+        </section>
+      </div>
+    </>
+  );
+}
+
+export function JobCard({ job, eligible }: { job: Job; eligible?: boolean }) {
+  const eligibility = [job.eligibleCampus, job.branches.join(' / '), job.batch && `${job.batch} batch`].filter(Boolean).join(' · ');
+  return <li className="panel job-card">
+    <div className="job-card-heading">
+      <span className="company-mark" aria-hidden="true">{job.company.slice(0, 1).toUpperCase()}</span>
+      <div>
+        <h2>{job.title}</h2>
+        <p className="metadata">{[job.company, job.location].filter(Boolean).join(' · ')}</p>
+      </div>
+    </div>
+    <div className="job-card-tags">
+      {eligible !== undefined && <span className={eligible ? 'tag tag--eligible' : 'tag tag--neutral'}>{eligible ? 'Eligible' : 'Eligibility criteria apply'}</span>}
+      {job.type && <span className="tag tag--neutral">{job.type}</span>}
+    </div>
+    {job.description && <p className="job-card-summary">{job.description}</p>}
+    <div className="card-footer">
+      <div className="job-card-facts">
+        {eligibility && <span>{eligibility}</span>}
+        {job.closed ? <span>Applications closed</span> : job.deadlineAt && <span>Closes {formatDeadline(job.deadlineAt)}</span>}
+      </div>
+      <a className="secondary" href={`/j/${job.token}`} aria-label={`View ${job.title}`}>View details <span aria-hidden="true">→</span></a>
+    </div>
+  </li>;
+}
+
+type JobAccess = { identity: Identity; collegeId: string; profile: StudentEligibility };
+
+function JobDetail({ job, access }: { job: Job; access?: JobAccess }) {
+  const eligible = !access || matchesEligibility(job, access.profile);
+  return (
+    <article className="job-detail">
+      <section className="panel job-detail-content">
+      <div className="job-detail-heading">
+      <div>
+      <p className="company">{job.company}</p>
+      <h1>{job.title}</h1>
+      {(job.type || job.location) && <p className="metadata">{[job.type, job.location].filter(Boolean).join(' · ')}</p>}
+      </div>
+      {access && <JobBookmark identity={access.identity} collegeId={access.collegeId} jobId={job.token} />}
+      </div>
+      {job.description && <><h2>About the role</h2><p className="job-summary">{job.description}</p></>}
+      </section>
+      <aside className="panel job-detail-sidebar" aria-label="Eligibility and application">
+      <h2>Application details</h2>
+      {(job.eligibleCampus || job.branches.length > 0 || job.batch || job.deadlineAt || job.minimumCgpa !== undefined) && <dl>
+        {job.eligibleCampus && <><dt>Campus</dt><dd>{job.eligibleCampus}</dd></>}
+        {job.branches.length > 0 && <><dt>Branches</dt><dd>{job.branches.join(', ')}</dd></>}
+        {job.batch && <><dt>Graduation year</dt><dd>{job.batch}</dd></>}
+        {job.minimumCgpa !== undefined && <><dt>Minimum CGPA</dt><dd>{job.minimumCgpa}</dd></>}
+        {job.deadlineAt && <><dt>Deadline</dt><dd>{formatDeadline(job.deadlineAt)} (India time)</dd></>}
+      </dl>}
+      {access && (job.closed ? <p className="job-link-status">Applications are closed.</p> : !eligible
+        ? <p className="job-link-status">Your profile does not match this posting’s campus or graduation year requirements.</p> : !job.applicationEnabled
+        ? <p className="job-link-status">This posting is being updated. Check back to record interest.</p>
+        : <ApplicationAccess identity={access.identity} collegeId={access.collegeId}
+            jobId={job.token} deadlineAt={job.deadlineAt} />)}
+      </aside>
+    </article>
+  );
+}
+
+export function DetailPage({ job, access }: { job?: Job; access?: JobAccess }) {
+  return (
+    <>
+      <a className="back" href="/">← Back to opportunities</a>
+      {job ? <JobDetail job={job} access={access} /> : (
+        <section className="panel detail">
+          <h1>Page not found</h1>
+          <p>Check the link or return to Explore.</p>
+        </section>
+      )}
+    </>
+  );
+
+}
+
+export function publishedJob(token: string, data: DocumentData): Job {
+  const deadline = data.deadline ? `${data.deadline}T23:59:59.999+05:30` : undefined;
+  return {
+    token, company: data.company, title: data.title, type: data.jobType, location: data.location,
+    eligibleCampus: data.eligibleCampus || undefined,
+    batch: data.eligibleYear ? Number(data.eligibleYear) : undefined,
+    branches: [], deadlineAt: deadline && Number.isFinite(Date.parse(deadline)) ? deadline : undefined,
+    publishedAt: data.publishedAt.toDate().toISOString(), description: data.summary,
+    applicationEnabled: data.applicationEnabled === true,
+    closed: Boolean(data.closedAt),
+  };
+}
+
+export function PublishedJobs({ identity, collegeId, token, profile }: JobAccess & { token?: string }) {
+  const pageSize = 25;
+  const [listings, setListings] = useState<Job[]>();
+  const [error, setError] = useState(false);
+  const [busy, setBusy] = useState(true);
+  const [cursor, setCursor] = useState<QueryDocumentSnapshot>();
+  const [request, setRequest] = useState<{ after?: QueryDocumentSnapshot }>({});
+
+  useEffect(() => {
+    let current = true;
+    const jobsRef = collection(identity.db, 'colleges', collegeId, 'publishedJobs');
+    const page = token
+      ? getDoc(doc(jobsRef, token)).then((snapshot) => snapshot.exists() ? [snapshot] : [])
+      : getDocs(query(jobsRef, orderBy('publishedAt', 'desc'), limit(pageSize),
+          ...(request.after ? [startAfter(request.after)] : []))).then(({ docs }) => docs);
+    void page.then((docs) => {
+      if (!current) return;
+      const result = docs.map((item) => publishedJob(item.id, item.data()));
+      setListings((previous) => request.after ? [...(previous ?? []), ...result] : result);
+      setCursor(!token && docs.length === pageSize ? docs.at(-1) : undefined);
+    }).catch(() => {
+      if (current) setError(true);
+    }).finally(() => {
+      if (current) setBusy(false);
+    });
+    return () => { current = false; };
+  }, [identity, collegeId, token, request]);
+
+  function load(after?: QueryDocumentSnapshot) {
+    setBusy(true);
+    setError(false);
+    setRequest({ after });
+  }
+
+  if (error && !listings) return <section className="panel detail"><p role="alert">Could not load opportunities.</p>
+    <button className="text-button" onClick={() => load()}>Try again</button></section>;
+  if (!listings) return <Notice>Loading opportunities…</Notice>;
+  if (token) return <DetailPage job={listings[0]} access={{ identity, collegeId, profile }} />;
+  return <Explore listings={listings} profile={profile} pagination={cursor && <div className="account-actions">
+    {error && <p role="alert">Could not load more opportunities.</p>}
+    {busy && <span role="status">Loading more opportunities…</span>}
+    <button className="secondary" type="button" disabled={busy} onClick={() => load(cursor)}>
+      {error ? 'Try again' : 'Load more opportunities'}
+    </button>
+  </div>} />;
+}
+

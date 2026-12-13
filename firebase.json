@@ -1,0 +1,34 @@
+{
+  "firestore": [
+    { "database": "(default)", "rules": "firestore.rules" },
+    { "database": "default", "rules": "firestore.rules" }
+  ],
+  "hosting": {
+    "site": "rtmssucampusconnect",
+    "public": "dist",
+    "predeploy": ["npm run build"],
+    "ignore": ["**/.*", "**/node_modules/**"],
+    "headers": [
+      {
+        "regex": "^/($|index\\.html$|account/?$|overview$|opportunities/?$|saved/?$|tnp(/.*)?$|j(/.*)?$)",
+        "headers": [{ "key": "Cache-Control", "value": "no-store" }]
+      },
+      {
+        "source": "/assets/**",
+        "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+      }
+    ],
+    "rewrites": [
+      { "source": "/j/**", "destination": "/index.html" },
+      { "source": "/tnp{,/**}", "destination": "/index.html" },
+      { "source": "/account", "destination": "/index.html" },
+      { "source": "/overview", "destination": "/index.html" },
+      { "regex": "^/(opportunities|saved|prototype)/?$", "destination": "/index.html" }
+    ]
+  },
+  "emulators": {
+    "auth": { "host": "127.0.0.1", "port": 9099 },
+    "firestore": { "host": "127.0.0.1", "port": 8080 },
+    "ui": { "enabled": false }
+  }
+}

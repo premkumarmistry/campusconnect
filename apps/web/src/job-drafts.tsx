@@ -1,0 +1,506 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { FirebaseError } from 'firebase/app';
+import {
+  collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, startAfter, Timestamp, updateDoc, where, writeBatch,
+  type QueryDocumentSnapshot, type WriteBatch,
+} from 'firebase/firestore/lite';
+import type { Identity } from './firebase';
+import { JobInterest } from './job-interest';
+import { applicationUrl, extractJobFields, jobTypes, limits } from './job-import';
+import { campuses } from './campuses';
+import { formatDeadline } from './jobs';
+import { EmptyState, Notice, PageHeader } from './ui';
+
+const pageSize = 30;
+
+type DraftFields = {
+  company: string;
+  title: string;
+  jobType: string;
+  location: string;
+  deadline: string;
+  destinationUrl: string;
+  sourceText: string;
+  summary: string;
+  eligibleCampus: string;
+  eligibleYear: string;
+};
+type Draft = DraftFields & { id: string; version: number };
+type PublishedJob = Pick<Draft, 'company' | 'title' | 'jobType' | 'location' | 'deadline' | 'summary' | 'version'>
+  & Partial<Pick<Draft, 'eligibleCampus' | 'eligibleYear'>>
+  & { applicationEnabled?: boolean; closedAt?: Timestamp };
+const emptyDraft: DraftFields = {
+  company: '', title: '', jobType: '', location: '', deadline: '', destinationUrl: '', sourceText: '', summary: '',
+  eligibleCampus: '', eligibleYear: '',
+};
+
+function publicationIssue(fields: DraftFields) {
+  if (!fields.company.trim() || !fields.title.trim()) return 'Enter a company and job title before publishing.';
+  if ([fields.company, fields.title, fields.location, fields.summary ?? ''].some((value) => /:\/\/|www\./i.test(value))) {
+    return 'Remove links from student-facing fields. Keep the employer link in the private URL field.';
+  }
+  if (fields.deadline) {
+    const date = new Date(`${fields.deadline}T00:00:00Z`);
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== fields.deadline) {
+      return 'Enter a valid application deadline.';
+    }
+  }
+}
+
+function writePublication(batch: WriteBatch, identity: Identity, collegeId: string, draft: Draft) {
+  const { company, title, jobType, location, deadline, version } = draft;
+  const published = { company, title, jobType, location, deadline, version, summary: draft.summary ?? '', applicationEnabled: true,
+    eligibleCampus: draft.eligibleCampus ?? '', eligibleYear: draft.eligibleYear ?? '' };
+  // Midnight after the deadline in India is 18:30 UTC on the deadline date.
+  const closesAt = deadline ? Timestamp.fromDate(new Date(`${deadline}T18:30:00Z`)) : null;
+  batch.set(doc(identity.db, 'colleges', collegeId, 'publishedJobs', draft.id), {
+    ...published, publishedAt: serverTimestamp(),
+  });
+  batch.set(doc(identity.db, 'colleges', collegeId, 'jobDestinations', draft.id), {
+    url: draft.destinationUrl, version, closesAt, updatedAt: serverTimestamp(),
+  });
+  return published;
+}
+
+function publicationNotice(deadline: string) {
+  return deadline && Date.parse(`${deadline}T18:30:00Z`) <= Date.now()
+    ? 'Job published. Its application deadline has already passed.'
+    : 'Job published and accepting student interest. Its link is ready to share.';
+}
+
+function whatsAppMessage(job: PublishedJob, shareUrl: string) {
+  const deadline = job.deadline ? `${formatDeadline(`${job.deadline}T18:29:59Z`)} (India time)` : 'Not specified';
+  return [
+    '*CampusConnect job opportunity*',
+    '',
+    `*Job title:* ${job.title}`,
+    `*Company:* ${job.company}`,
+    `*Job type:* ${job.jobType || 'Not specified'}`,
+    `*Location:* ${job.location || 'Not specified'}`,
+    `*Application deadline:* ${deadline}`,
+    ...(job.eligibleCampus ? [`*Eligible campus:* ${job.eligibleCampus}`] : []),
+    ...(job.eligibleYear ? [`*Eligible graduation year:* ${job.eligibleYear}`] : []),
+    ...(job.summary ? ['', '*About the role*', job.summary] : []),
+    '',
+    '*View job and record interest*',
+    shareUrl,
+  ].join('\n');
+}
+
+type DraftMatch = { id: string; title: string; company: string };
+
+function DraftEditor({ draft, findMatches, onSave, onCancel }: {
+  draft: Draft | null;
+  findMatches: (url: string, draftId?: string) => Promise<DraftMatch[]>;
+  onSave: (fields: DraftFields, draft: Draft | null, publish: boolean) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [fields, setFields] = useState<DraftFields>(() => ({ ...emptyDraft, ...draft }));
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
+  const [duplicate, setDuplicate] = useState<{ matches: DraftMatch[]; fields: DraftFields; publish: boolean }>();
+
+  function change(field: keyof DraftFields, value: string) {
+    setDuplicate(undefined);
+    setFields((current) => ({ ...current, [field]: value }));
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const publish = submitter instanceof HTMLButtonElement && submitter.value === 'publish';
+    const destinationUrl = applicationUrl(fields.destinationUrl.trim());
+    if (!destinationUrl || !fields.sourceText.trim()) {
+      setFeedback({ text: 'Enter a valid HTTPS employer URL and paste the job advertisement.', error: true });
+      return;
+    }
+    const next = {
+        company: fields.company.trim(), title: fields.title.trim(), jobType: fields.jobType,
+        location: fields.location.trim(), deadline: fields.deadline, destinationUrl,
+        sourceText: fields.sourceText.trim(), summary: fields.summary.trim(),
+        eligibleCampus: fields.eligibleCampus, eligibleYear: fields.eligibleYear ? String(Number(fields.eligibleYear)) : '',
+    };
+    const issue = publish ? publicationIssue(next) : undefined;
+    if (issue) {
+      setFeedback({ text: issue, error: true });
+      return;
+    }
+    await persist(next, publish, true);
+  }
+
+  async function persist(next: DraftFields, publish: boolean, checkDuplicate: boolean) {
+    setSaving(true);
+    setFeedback(undefined);
+    try {
+      if (checkDuplicate && next.destinationUrl !== draft?.destinationUrl) {
+        const matches = await findMatches(next.destinationUrl, draft?.id);
+        if (matches.length > 0) {
+          setDuplicate({ matches, fields: next, publish });
+          return;
+        }
+      }
+      await onSave(next, draft, publish);
+    } catch (error) {
+      const denied = error instanceof FirebaseError && error.code === 'permission-denied';
+      setFeedback({ text: denied
+        ? 'This change was rejected. Refresh the drafts to check for newer edits and confirm you have publishing access.'
+        : publish ? 'Could not save and publish. Check your connection and try again.'
+          : 'Could not save the draft. Check your connection and try again.', error: true });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function fillFields() {
+    setDuplicate(undefined);
+    const extracted = extractJobFields(fields.sourceText);
+    const additions = Object.entries(extracted).filter(([key, value]) => value && !fields[key as keyof typeof extracted].trim());
+    setFields((current) => ({ ...current, ...Object.fromEntries(additions) }));
+    setFeedback({ text: additions.length
+      ? `Filled ${additions.length} ${additions.length === 1 ? 'field' : 'fields'}. Review them before saving.`
+      : 'No empty fields matched labels in the advertisement.' });
+  }
+
+  return (
+    <form onSubmit={save}>
+      <fieldset disabled={saving}>
+        <h2>Job source</h2>
+        <label>Employer application URL
+          <input type="url" value={fields.destinationUrl} maxLength={limits.destinationUrl} required
+            onChange={(event) => change('destinationUrl', event.target.value)} />
+        </label>
+        <label>Job advertisement
+          <textarea value={fields.sourceText} maxLength={limits.sourceText} rows={7} required
+            onChange={(event) => change('sourceText', event.target.value)} />
+        </label>
+        <p className="metadata">Paste a WhatsApp post with labels such as Company, Role, Apply link, or Last date. Numeric dates use day-month-year.</p>
+        <button type="button" className="text-button" disabled={!fields.sourceText.trim()} onClick={fillFields}>
+          Fill fields from advertisement
+        </button>
+        <h2>Student-facing details</h2>
+        <div className="draft-fields">
+          <label>Company<input value={fields.company} maxLength={limits.company}
+            onChange={(event) => change('company', event.target.value)} /></label>
+          <label>Job title<input value={fields.title} maxLength={limits.title}
+            onChange={(event) => change('title', event.target.value)} /></label>
+          <label>Job type<select value={fields.jobType} onChange={(event) => change('jobType', event.target.value)}>
+            <option value="">Unspecified</option>
+            {jobTypes.map((type) => <option key={type}>{type}</option>)}
+          </select></label>
+          <label>Location<input value={fields.location} maxLength={limits.location}
+            onChange={(event) => change('location', event.target.value)} /></label>
+          <label>Application deadline<input type="date" value={fields.deadline}
+            onChange={(event) => change('deadline', event.target.value)} /></label>
+          <label>Eligible campus<select value={fields.eligibleCampus}
+            onChange={(event) => change('eligibleCampus', event.target.value)}>
+            <option value="">All campuses</option>
+            {campuses.map((campus) => <option key={campus}>{campus}</option>)}
+          </select></label>
+          <label>Eligible graduation year<input type="number" min="2000" max="2100" step="1"
+            placeholder="All graduation years" value={fields.eligibleYear}
+            onChange={(event) => change('eligibleYear', event.target.value)} /></label>
+        </div>
+        <label>Student-facing summary
+          <textarea value={fields.summary} maxLength={4000} rows={4}
+            onChange={(event) => change('summary', event.target.value)} />
+        </label>
+        <div className="account-actions">
+          <button className="primary" type="submit" value="publish">Save &amp; publish</button>
+          <button className="secondary" type="submit" value="draft">Save draft</button>
+          <button className="text-button" type="button" onClick={onCancel}>Cancel</button>
+        </div>
+        {duplicate && <section className="duplicate-warning" aria-labelledby="duplicate-heading">
+          <h3 id="duplicate-heading" role="status">This application link is already in use</h3>
+          <p>Review the matching jobs before continuing. Employers sometimes share one form across multiple roles.</p>
+          <ul>{duplicate.matches.map(({ id, title, company }) =>
+            <li key={id}>{title || 'Untitled job'}{company && ` · ${company}`}</li>)}</ul>
+          <div className="account-actions">
+            <button className="secondary" type="button" onClick={() => {
+              void persist(duplicate.fields, duplicate.publish, false);
+            }}>{duplicate.publish ? 'Publish anyway' : 'Save draft anyway'}</button>
+            <button className="text-button" type="button" onClick={() => setDuplicate(undefined)}>Keep editing</button>
+          </div>
+        </section>}
+      </fieldset>
+      {feedback && <Notice error={feedback.error}>{feedback.text}</Notice>}
+    </form>
+  );
+}
+
+function PublicationPanel({ identity, collegeId, draft, onBack }: {
+  identity: Identity; collegeId: string; draft: Draft; onBack: () => void;
+}) {
+  const [published, setPublished] = useState<PublishedJob>();
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
+  const [manualCopy, setManualCopy] = useState('');
+  const [confirmClose, setConfirmClose] = useState(false);
+  const origin = import.meta.env.VITE_PUBLIC_ORIGIN?.trim() || window.location.origin;
+  const shareUrl = new URL(`/j/${draft.id}`, origin).href;
+  const summary = draft.summary ?? '';
+  const issue = publicationIssue(draft);
+  const upToDate = Boolean(published && published.version >= draft.version && published.applicationEnabled);
+
+  useEffect(() => {
+    let current = true;
+    const reference = doc(identity.db, 'colleges', collegeId, 'publishedJobs', draft.id);
+    void getDoc(reference).then((snapshot) => {
+      if (current && snapshot.exists()) setPublished(snapshot.data() as typeof published);
+    }).catch(() => {
+      if (current) setFeedback({ text: 'Could not check whether this job is published.', error: true });
+    }).finally(() => {
+      if (current) setLoading(false);
+    });
+    return () => { current = false; };
+  }, [identity, collegeId, draft.id]);
+
+  async function publish() {
+    setBusy(true);
+    setFeedback(undefined);
+    try {
+      const batch = writeBatch(identity.db);
+      const next = writePublication(batch, identity, collegeId, draft);
+      await batch.commit();
+      setPublished(next);
+      setFeedback({ text: publicationNotice(draft.deadline) });
+    } catch {
+      setFeedback({ text: 'The job could not be published. Reopen the draft to check for newer edits and try again.', error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copy(value: string) {
+    setManualCopy('');
+    try {
+      await navigator.clipboard.writeText(value);
+      setFeedback({ text: 'Copied to clipboard.' });
+    } catch {
+      setManualCopy(value);
+      setFeedback({ text: 'Clipboard access is unavailable. Select and copy the text below.', error: true });
+    }
+  }
+
+  async function closeApplications() {
+    if (!published || published.closedAt) return;
+    setBusy(true);
+    setFeedback(undefined);
+    const reference = doc(identity.db, 'colleges', collegeId, 'publishedJobs', draft.id);
+    try {
+      await updateDoc(reference, { closedAt: serverTimestamp() });
+      setPublished({ ...published, closedAt: Timestamp.now() });
+      setConfirmClose(false);
+      setFeedback({ text: 'Applications are closed. Student interest is still available in the report.' });
+    } catch {
+      setFeedback({ text: 'Could not close applications. Reopen the job and try again.', error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="publication" aria-label="Publish and share job">
+      <h3>{draft.title || 'Untitled job'}</h3>
+      {draft.company && <p>{draft.company}</p>}
+      {summary && <p className="job-summary">{summary}</p>}
+      {issue && <p>{issue}</p>}
+      {published && published.version !== draft.version && <p>The current link still shows the previously published version.</p>}
+      <div className="account-actions">
+        {!published?.closedAt && <button className="primary" type="button" disabled={loading || busy || Boolean(issue) || upToDate}
+          onClick={() => void publish()}>{published ? 'Publish new changes' : 'Publish job'}</button>}
+        {published && (
+          <details className="copy-options">
+            <summary className="primary">Copy link</summary>
+            <div className="copy-options-list">
+              <button className="text-button" type="button" onClick={() => void copy(shareUrl)}>Link only</button>
+              <button className="text-button" type="button" onClick={() => void copy(whatsAppMessage(published, shareUrl))}>
+                With WhatsApp message
+              </button>
+            </div>
+          </details>
+        )}
+        <button className="text-button" type="button" disabled={busy} onClick={onBack}>Back to drafts</button>
+        {published && !published.closedAt && !confirmClose &&
+          <button className="secondary" type="button" disabled={busy} onClick={() => setConfirmClose(true)}>
+            Close applications
+          </button>}
+      </div>
+      {confirmClose && <div className="publication">
+        <p>Close applications for this job? Students can still view the posting. This action is permanent.</p>
+        <div className="account-actions">
+          <button className="primary" type="button" disabled={busy} onClick={() => void closeApplications()}>Confirm closure</button>
+          <button className="text-button" type="button" disabled={busy} onClick={() => setConfirmClose(false)}>Cancel</button>
+        </div>
+      </div>}
+      {published?.closedAt && <p>Applications closed</p>}
+      {published && (
+        <>
+          <label>Student job link<input readOnly value={shareUrl} onFocus={(event) => event.target.select()} /></label>
+          {!published.closedAt && upToDate && published.version === draft.version && <p>Edit and save the draft to publish new changes.</p>}
+          {new URL(shareUrl).hostname.match(/^(localhost|127\.0\.0\.1)$/) && (
+            <p>Use the hosted CampusConnect site to share links with students on other devices.</p>
+          )}
+        </>
+      )}
+      {manualCopy && <label>Text to copy<textarea rows={7} value={manualCopy} readOnly onFocus={(event) => event.target.select()} /></label>}
+      {feedback && <Notice error={feedback.error}>{feedback.text}</Notice>}
+    </section>
+  );
+}
+
+export function JobDrafts({ identity, collegeId, uid, canViewInterest, startWithDraft = false }: {
+  identity: Identity; collegeId: string; uid: string; canViewInterest: boolean;
+}) {
+  const [rows, setRows] = useState<QueryDocumentSnapshot[]>([]);
+  const [selection, setSelection] = useState<Draft | null>(startWithDraft ? null : undefined);
+  const [sharing, setSharing] = useState<Draft>();
+  const [interestJob, setInterestJob] = useState<Draft>();
+  const [editorKey, setEditorKey] = useState(0);
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [hasMore, setHasMore] = useState(false);
+  const [filter, setFilter] = useState('');
+  const listMode = !interestJob && !sharing && selection === undefined;
+  const term = filter.toLowerCase().trim();
+  const visibleRows = rows.filter((item) => [item.get('title'), item.get('company')]
+    .some((value) => typeof value === 'string' && value.toLowerCase().includes(term)));
+
+  useEffect(() => {
+    let current = true;
+    setBusy(true);
+    setError('');
+    const drafts = collection(identity.db, 'colleges', collegeId, 'jobDrafts');
+    void getDocs(query(drafts, orderBy('updatedAt', 'desc'), limit(pageSize))).then(({ docs }) => {
+      if (!current) return;
+      setRows(docs);
+      setHasMore(docs.length === pageSize);
+    }).catch(() => {
+      if (current) setError('Job drafts could not be loaded.');
+    }).finally(() => {
+      if (current) setBusy(false);
+    });
+    return () => { current = false; };
+  }, [identity, collegeId, refresh]);
+
+  async function loadMore() {
+    const cursor = rows.at(-1);
+    if (!cursor) return;
+    setBusy(true);
+    setError('');
+    try {
+      const drafts = collection(identity.db, 'colleges', collegeId, 'jobDrafts');
+      const { docs } = await getDocs(query(drafts, orderBy('updatedAt', 'desc'), startAfter(cursor), limit(pageSize)));
+      setRows((previous) => [...previous, ...docs.filter((item) => !previous.some((row) => row.id === item.id))]);
+      setHasMore(docs.length === pageSize);
+    } catch {
+      setError('More job drafts could not be loaded.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save(fields: DraftFields, draft: Draft | null, publish: boolean) {
+    const drafts = collection(identity.db, 'colleges', collegeId, 'jobDrafts');
+    const reference = draft ? doc(drafts, draft.id) : doc(drafts);
+    const version = draft ? draft.version + 1 : 1;
+    const next = { ...fields, id: reference.id, version };
+    const batch = writeBatch(identity.db);
+    if (draft) {
+      batch.update(reference, { ...fields, version, updatedAt: serverTimestamp() });
+    } else {
+      batch.set(reference, { ...fields, createdBy: uid, version, updatedAt: serverTimestamp() });
+    }
+    if (publish) writePublication(batch, identity, collegeId, next);
+    await batch.commit();
+    setNotice(publish ? publicationNotice(fields.deadline) : 'Job draft saved.');
+    setFilter('');
+    setSelection(undefined);
+    setSharing(next);
+    setRefresh((value) => value + 1);
+  }
+
+  async function findMatches(url: string, draftId?: string): Promise<DraftMatch[]> {
+    const drafts = collection(identity.db, 'colleges', collegeId, 'jobDrafts');
+    const { docs } = await getDocs(query(drafts, where('destinationUrl', '==', url), limit(5)));
+    return docs.filter((item) => item.id !== draftId && item.get('destinationUrl') === url).slice(0, 4).map((item) => {
+      const { title, company } = item.data();
+      return { id: item.id, title, company };
+    });
+  }
+
+  function open(draft: Draft | null) {
+    setNotice('');
+    setSelection(draft);
+    setEditorKey((value) => value + 1);
+  }
+
+  return (
+    <section>
+      <PageHeader
+        title={interestJob ? 'Student interest' : sharing ? 'Publish and share'
+          : selection === null ? 'New job draft' : selection ? 'Edit job draft' : 'Job drafts'}
+        description={listMode ? 'Create, publish, and share opportunities with students.' : undefined}
+        action={listMode ? <button className="primary" type="button" onClick={() => open(null)}>New draft</button> : undefined}
+      />
+      {notice && <Notice>{notice}</Notice>}
+      <div className="panel section-body">
+      {interestJob && canViewInterest
+        ? <JobInterest key={interestJob.id} identity={identity} collegeId={collegeId} jobId={interestJob.id}
+            title={interestJob.title || 'Untitled job'} onBack={() => setInterestJob(undefined)} />
+        : sharing
+        ? <PublicationPanel key={sharing.id} identity={identity} collegeId={collegeId} draft={sharing}
+            onBack={() => setSharing(undefined)} />
+        : selection !== undefined
+        ? <DraftEditor key={editorKey} draft={selection} findMatches={findMatches} onSave={save}
+            onCancel={() => setSelection(undefined)} />
+        : (
+          <>
+            <div className="list-toolbar">
+              <label>Find a draft<input type="search" placeholder="Job title or company" value={filter}
+                onChange={(event) => setFilter(event.target.value)} /></label>
+              <button className="secondary" type="button" disabled={busy}
+                onClick={() => setRefresh((value) => value + 1)}>Refresh drafts</button>
+            </div>
+            {error && <Notice error>{error}</Notice>}
+            {busy && <Notice>Loading drafts…</Notice>}
+            {!error && !busy && visibleRows.length === 0 &&
+              <EmptyState title={rows.length ? 'No loaded drafts match your search.' : 'No job drafts yet.'} />}
+            {visibleRows.length > 0 && <div className="records-scroll"><table className="records-table">
+              <thead><tr><th scope="col">Opportunity</th><th scope="col">Job type</th><th scope="col">Deadline</th><th scope="col">Actions</th></tr></thead>
+              <tbody>
+              {visibleRows.map((item) => {
+                const draft = { ...item.data(), id: item.id } as Draft;
+                return <tr key={draft.id}>
+                  <td className="draft-identity">
+                    <strong>{draft.title || 'Untitled job'}</strong>
+                    {draft.company && <p>{draft.company}</p>}
+                  </td>
+                  <td>{draft.jobType || '—'}</td>
+                  <td>{draft.deadline ? formatDeadline(`${draft.deadline}T18:29:59Z`) : '—'}</td>
+                  <td><div className="account-actions">
+                    <button className="secondary" type="button" onClick={() => open(draft)}
+                      aria-label={`Edit ${draft.title || 'untitled job'}`}>Edit draft</button>
+                    <button className="primary" type="button" onClick={() => {
+                      setNotice('');
+                      setSharing(draft);
+                    }}
+                      aria-label={`Publish and share ${draft.title || 'untitled job'}`}>Publish &amp; share</button>
+                    {canViewInterest && <button className="text-button" type="button" onClick={() => {
+                      setNotice('');
+                      setInterestJob(draft);
+                    }} aria-label={`View student interest for ${draft.title || 'untitled job'}`}>Student interest</button>}
+                  </div></td>
+                </tr>;
+              })}
+              </tbody>
+            </table></div>}
+            {hasMore && <button className="text-button" type="button" disabled={busy} onClick={() => void loadMore()}>Load more drafts</button>}
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
