@@ -9,8 +9,10 @@ import type { Identity } from './firebase';
 import { StudentRoster } from './roster';
 import { JobDrafts } from './job-drafts';
 import { LiveOverview } from './live-overview';
+import { PublishedInterestDirectory } from './job-interest';
+import { readPermissions, UserManagement, type Permission } from './user-management';
 import { campuses } from './campuses';
-import { ProfileAttachments, type AttachmentKind } from './profile-attachments';
+import { attachmentBlob, ProfileAttachments, type AttachmentKind } from './profile-attachments';
 import { CareersPhoto, Notice, PageHeader, PortalBrand, PortalFrame, type NavigationItem } from './ui';
 
 const profileFields = [
@@ -35,8 +37,8 @@ type Access =
   | { kind: 'loading' }
   | { kind: 'denied' }
   | { kind: 'error'; message: string }
-  | { kind: 'staff'; role: 'coordinator' | 'admin'; collegeId: string }
-  | { kind: 'student'; profile: Profile | null; collegeId: string; files: Record<AttachmentKind, boolean> };
+  | { kind: 'staff'; role: 'coordinator' | 'admin' | 'staff'; collegeId: string; permissions: Permission[] }
+  | { kind: 'student'; profile: Profile | null; collegeId: string; files: Record<AttachmentKind, boolean>; photo?: Blob };
 
 const emptyFields: ProfileFields = { name: '', branch: '' };
 
@@ -96,7 +98,13 @@ async function readAccess(identity: Identity, user: User): Promise<Access> {
     return { kind: 'denied' };
   }
   if (member.role === 'coordinator' || member.role === 'admin') {
-    return { kind: 'staff', role: member.role, collegeId: member.collegeId };
+    return { kind: 'staff', role: member.role, collegeId: member.collegeId,
+      permissions: member.role === 'admin' ? ['jobs', 'reports', 'students'] : ['jobs'] };
+  }
+  if (member.role === 'staff' && typeof member.roleId === 'string') {
+    const role = await getDoc(doc(identity.db, 'colleges', member.collegeId, 'staffRoles', member.roleId));
+    return role.exists() ? { kind: 'staff', role: 'staff', collegeId: member.collegeId,
+      permissions: readPermissions(role.get('permissions')) } : { kind: 'denied' };
   }
   if (member.role !== 'student') return { kind: 'denied' };
   const [record, photo, resume] = await Promise.all([
@@ -106,7 +114,8 @@ async function readAccess(identity: Identity, user: User): Promise<Access> {
   ]);
   const data = record.data();
   const profile = data ? { ...data, program: typeof data.program === 'string' ? data.program : '' } as Profile : null;
-  return { kind: 'student', profile, collegeId: member.collegeId, files: { photo: photo.exists(), resume: resume.exists() } };
+  return { kind: 'student', profile, collegeId: member.collegeId,
+    files: { photo: photo.exists(), resume: resume.exists() }, photo: attachmentBlob(photo.data() ?? {}, 'photo') };
 }
 
 function Credentials({ identity, sharedJob }: { identity: Identity; sharedJob: boolean }) {
@@ -254,15 +263,25 @@ function VerifyEmail({ user }: { user: User }) {
   );
 }
 
-function ProfileForm({ identity, user, profile, files, onSave, onAttachmentChange }: {
+function ProfileForm({ identity, user, profile, files, photo, onSave, onAttachmentChange }: {
   identity: Identity; user: User; profile: Profile | null; onSave: (profile: Profile) => void;
-  files: Record<AttachmentKind, boolean>; onAttachmentChange: (kind: AttachmentKind, uploaded: boolean) => void;
+  files: Record<AttachmentKind, boolean>; photo?: Blob;
+  onAttachmentChange: (kind: AttachmentKind, uploaded: boolean, file?: Blob) => void;
 }) {
   const detailsComplete = profileDetailsComplete(profile);
   const complete = detailsComplete && files.photo && files.resume;
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [saveError, setSaveError] = useState(false);
+  const [editing, setEditing] = useState(!detailsComplete);
+  const [step, setStep] = useState<'personal' | 'academic'>('personal');
+  const [photoUrl, setPhotoUrl] = useState('');
+  useEffect(() => {
+    if (!photo) { setPhotoUrl(''); return; }
+    const url = URL.createObjectURL(photo);
+    setPhotoUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photo]);
   const [program, setProgram] = useState<Program | ''>(() => getProgram(profile?.program ?? '') ?? '');
   const [semester, setSemester] = useState(() =>
     program && profile?.semester && profile.semester >= 1 && profile.semester <= programSemesters[program]
@@ -270,8 +289,30 @@ function ProfileForm({ identity, user, profile, files, onSave, onAttachmentChang
   const year = Number(yearFormat.format());
   const years = Array.from({ length: 5 }, (_, index) => year + index);
 
+  function nextStep(form: HTMLFormElement) {
+    const personal = form.querySelector('#profile-personal');
+    const inputs = personal?.querySelectorAll('input') ?? [];
+    for (const input of inputs) {
+      if (!input.reportValidity()) return;
+    }
+    setMessage('');
+    setStep('academic');
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (step === 'personal') {
+      nextStep(event.currentTarget);
+      return;
+    }
+    const invalid = [...event.currentTarget.querySelectorAll('input, select')].find(input =>
+      (input instanceof HTMLInputElement || input instanceof HTMLSelectElement) && !input.validity.valid);
+    if (invalid && (invalid instanceof HTMLInputElement || invalid instanceof HTMLSelectElement)) {
+      const inPersonal = Boolean(invalid.closest('#profile-personal'));
+      setStep(inPersonal ? 'personal' : 'academic');
+      requestAnimationFrame(() => invalid.reportValidity());
+      return;
+    }
     const form = new FormData(event.currentTarget);
     const fields = { ...emptyFields };
     for (const { key } of profileFields) fields[key] = String(form.get(key)).trim();
@@ -287,6 +328,7 @@ function ProfileForm({ identity, user, profile, files, onSave, onAttachmentChang
       || !Number.isInteger(batch) || batch < currentYear || batch > currentYear + 4 || !user.email) {
       setSaveError(true);
       setMessage('Check your details. Enter a contact number with 7–15 digits and select the campus, semester and graduation year.');
+      if (Object.values(fields).some((value) => !value) || !eligibilityNumber || !/^\+?\d{7,15}$/.test(contactNumber)) setStep('personal');
       return;
     }
     const next = { ...fields, eligibilityNumber, contactNumber, campus, program, semester: selectedSemester, batch };
@@ -297,6 +339,7 @@ function ProfileForm({ identity, user, profile, files, onSave, onAttachmentChang
       await setDoc(doc(identity.db, 'students', user.uid), { ...next, email: user.email, updatedAt: serverTimestamp() });
       if (identity.auth.currentUser?.uid === user.uid) onSave(next);
       setMessage('Profile saved.');
+      setEditing(false);
     } catch {
       setSaveError(true);
       setMessage('The profile could not be saved. Check your connection and access, then try again.');
@@ -307,11 +350,25 @@ function ProfileForm({ identity, user, profile, files, onSave, onAttachmentChang
 
   return (
     <section className="student-profile">
-      <header className="profile-banner">
-        <span className="profile-monogram" aria-hidden="true">{(profile?.name || user.email || 'S').charAt(0).toUpperCase()}</span>
-        <div><h1>{complete ? 'Student profile' : 'Complete your student profile'}</h1>
-          <p>{user.email}{profile?.campus ? ` · ${profile.campus} campus` : ''}</p></div>
+      <header className={editing ? 'profile-banner' : 'panel professional-profile'}>
+        {!editing && <div className="professional-cover" aria-hidden="true" />}
+        <div className="professional-intro">
+          {photoUrl ? <img className="professional-avatar" src={photoUrl} alt="" />
+            : <span className="profile-monogram" aria-hidden="true">{(profile?.name || user.email || 'S').charAt(0).toUpperCase()}</span>}
+          <div><h1>{editing ? (complete ? 'Edit student profile' : 'Complete your student profile') : profile?.name || 'Student profile'}</h1>
+            {!editing && <p className="professional-headline">{[profile?.program, profile?.branch].filter(Boolean).join(' · ')}</p>}
+            <p>{[profile?.campus && `${profile.campus} campus`, profile?.batch && `Class of ${profile.batch}`].filter(Boolean).join(' · ') || user.email}</p>
+          </div>
+        </div>
+        {!editing && <button type="button" className="primary profile-edit-toggle" onClick={() => {
+          setProgram(getProgram(profile?.program ?? '') ?? '');
+          setSemester(profile?.semester ? String(profile.semester) : '');
+          setStep('personal');
+          setMessage('');
+          setEditing(true);
+        }}>Edit profile</button>}
       </header>
+      {!editing && message && <Notice>{message}</Notice>}
       {!complete && <section className="profile-checklist" aria-label="Required before accessing jobs">
         <p>Complete these steps to unlock Explore, Applied Jobs, and employer applications.</p>
         <ul>
@@ -320,15 +377,13 @@ function ProfileForm({ identity, user, profile, files, onSave, onAttachmentChang
           <li>{files.resume ? 'Uploaded' : 'Required'} · Resume</li>
         </ul>
       </section>}
-      <nav className="profile-steps" aria-label="Profile sections">
-        <a href="#profile-personal"><span>1</span> Personal</a>
-        <a href="#profile-academics"><span>2</span> Academics</a>
-        <a href="#profile-documents"><span>3</span> Documents</a>
-        <a href="#profile-review"><span>4</span> Review and save</a>
-      </nav>
+      {editing && <ol className="profile-steps profile-edit-steps" aria-label="Profile editing progress">
+        <li aria-current={step === 'personal' ? 'step' : undefined}><span>1</span> Personal details</li>
+        <li aria-current={step === 'academic' ? 'step' : undefined}><span>2</span> Academic details</li>
+      </ol>}
       <div className="profile-layout">
-      <form className="profile-edit" onSubmit={save}>
-        <fieldset disabled={busy} id="profile-personal" className="panel profile-module">
+      {editing ? <form className="profile-edit" onSubmit={save} noValidate>
+        <fieldset disabled={busy} hidden={step !== 'personal'} id="profile-personal" className="panel profile-module profile-edit-step">
           <legend>Personal details</legend>
           <label>Full name<input name="name" defaultValue={profile?.name} maxLength={100} autoComplete="name" required /></label>
           <label>Institutional email<input type="email" value={user.email ?? ''} readOnly /></label>
@@ -337,7 +392,7 @@ function ProfileForm({ identity, user, profile, files, onSave, onAttachmentChang
           <label>Eligibility number<input name="eligibilityNumber" defaultValue={profile?.eligibilityNumber}
             maxLength={40} required /></label>
         </fieldset>
-        <fieldset disabled={busy} id="profile-academics" className="panel profile-module">
+        <fieldset disabled={busy} hidden={step !== 'academic'} id="profile-academics" className="panel profile-module profile-edit-step">
           <legend>Academic details</legend>
           <label>Campus
             <select name="campus" defaultValue={profile?.campus ?? ''} required>
@@ -370,26 +425,43 @@ function ProfileForm({ identity, user, profile, files, onSave, onAttachmentChang
           </label>
         </fieldset>
         <div className="profile-save" id="profile-review">
-          <button className="primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save profile'}</button>
+          {step === 'academic' && <button className="secondary" type="button" disabled={busy} onClick={() => {
+            setMessage(''); setStep('personal');
+          }}>Previous</button>}
+          <button className="primary" type="submit" disabled={busy}>
+            {step === 'personal' ? 'Next' : busy ? 'Saving…' : 'Save profile'}
+          </button>
+          {detailsComplete && <button className="text-button" type="button" disabled={busy} onClick={() => {
+            setMessage(''); setEditing(false);
+          }}>Cancel</button>}
           {message && <Notice error={saveError}>{message}</Notice>}
         </div>
-      </form>
+      </form> : <div className="profile-edit">
+        <ProfileDetailsSection id="profile-personal" title="Personal details" values={[
+          ['Full name', profile?.name], ['Institutional email', user.email],
+          ['Contact number', profile?.contactNumber], ['Eligibility number', profile?.eligibilityNumber],
+        ]} />
+        <ProfileDetailsSection id="profile-academics" title="Academic details" values={[
+          ['Campus', profile?.campus], ['Program', profile?.program], ['Branch', profile?.branch],
+          ['Current semester', profile?.semester], ['Graduation year', profile?.batch],
+        ]} />
+      </div>}
       <aside className="panel profile-files" id="profile-documents" aria-label="Profile documents">
         <h2>Profile documents</h2>
-        <ProfileAttachments identity={identity} uid={user.uid} canEdit onChange={onAttachmentChange} />
+        <ProfileAttachments identity={identity} uid={user.uid}
+          canEdit={editing || !complete} onChange={onAttachmentChange} />
       </aside>
       </div>
     </section>
   );
 }
 
-function CareerWelcome() {
-  return <section className="profile-banner career-welcome" aria-busy="true" aria-labelledby="career-welcome">
-    <div>
-      <h1 id="career-welcome">Make your projects count.</h1>
-      <p>Pick one project you’re proud of. In your resume, describe what you built and what changed because of your work.</p>
-    </div>
-    <CareersPhoto className="career-welcome-photo" />
+function ProfileDetailsSection({ id, title, values }: {
+  id: string; title: string; values: [string, string | number | null | undefined][];
+}) {
+  return <section id={id} className="panel profile-read-section" aria-labelledby={`${id}-title`}>
+    <h2 id={`${id}-title`}>{title}</h2>
+    <dl>{values.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl>
   </section>;
 }
 
@@ -431,7 +503,7 @@ export function AccountGate({ identity, path, renderStudent }: {
     return () => { current = false; };
   }, [identity, session, user, verified, attempt]);
 
-  if (session === undefined) return <PortalFrame><CareerWelcome /></PortalFrame>;
+  if (session === undefined) return <PortalFrame loading>{null}</PortalFrame>;
   if (!session) return <PortalFrame standalone><Credentials identity={identity} sharedJob={path.startsWith('/j/')} /></PortalFrame>;
 
   let content: ReactNode;
@@ -440,7 +512,7 @@ export function AccountGate({ identity, path, renderStudent }: {
   if (!session.verified) {
     content = <VerifyEmail user={session.user} />;
   } else if (access.kind === 'loading') {
-    content = <CareerWelcome />;
+    content = null;
   } else if (access.kind === 'error' || access.kind === 'denied') {
     content = (
       <section className="panel detail account">
@@ -455,22 +527,45 @@ export function AccountGate({ identity, path, renderStudent }: {
       </section>
     );
   } else if (access.kind === 'staff') {
+    const admin = access.role === 'admin';
+    const canJobs = access.permissions.includes('jobs');
+    const canReport = access.permissions.includes('reports');
+    const canStudents = access.permissions.includes('students');
     const overview = path === '/tnp/overview';
     const creating = path === '/tnp/jobs/new';
-    const showJobs = !overview && (access.role === 'coordinator' || path === '/tnp/jobs' || creating);
+    const users = path === '/tnp/users' || path.startsWith('/tnp/users/');
+    const reports = path === '/tnp/reports';
+    const showJobs = canJobs && (path === '/tnp/jobs' || creating || (!users && !overview && !reports && !admin));
+    const management: NavigationItem[] = [
+      ...(canStudents ? [{ href: '/tnp/users/students', label: 'Student management', active: path === '/tnp/users/students' }] : []),
+      ...(admin ? [
+        { href: '/tnp/users/staff', label: 'Staff management', active: path === '/tnp/users/staff' },
+        { href: '/tnp/users/roles', label: 'Roles and permissions', active: path === '/tnp/users/roles' },
+      ] : []),
+    ];
     section = 'TNP workspace';
     navigation = [
-      { href: '/tnp/overview', label: 'Overview', active: overview, icon: '⌂' },
-      { href: '/tnp/jobs', label: 'Job drafts', active: showJobs, icon: '▤' },
-      ...(access.role === 'admin' ? [{ href: '/tnp', label: 'Student roster', active: !showJobs && !overview, icon: '♙' }] : []),
+      ...(canJobs || canReport ? [{ href: '/tnp/overview', label: 'Overview', active: overview, icon: '⌂' }] : []),
+      ...(canJobs ? [{ href: '/tnp/jobs', label: 'Job drafts', active: showJobs, icon: '▤' }] : []),
+      ...(canReport ? [{ href: '/tnp/reports', label: 'Interest reports', active: reports, icon: '▥' }] : []),
+      ...(management.length ? [{ href: '/tnp/users', label: 'User Management', active: users || path === '/tnp' || !showJobs && !overview && !reports,
+        icon: '▣', children: [{ href: '/tnp/users', label: 'Overview', active: path === '/tnp/users' || path === '/tnp' }, ...management] }] : []),
     ];
     content = (
       <section className="account workspace-content">
-        {overview ? <LiveOverview key={access.collegeId} identity={identity} collegeId={access.collegeId}
-          canReport={access.role === 'admin'} /> : showJobs
+        {overview && (canJobs || canReport) ? <LiveOverview key={access.collegeId} identity={identity} collegeId={access.collegeId}
+          canReport={canReport} canCreate={canJobs} /> : showJobs
           ? <JobDrafts key={creating ? 'create' : 'jobs'} identity={identity} collegeId={access.collegeId} uid={session.user.uid}
-              canViewInterest={access.role === 'admin'} startWithDraft={creating} />
-          : <StudentRoster identity={identity} collegeId={access.collegeId} />}
+              canViewInterest={canReport} startWithDraft={creating} />
+          : reports && canReport ? <PublishedInterestDirectory identity={identity} collegeId={access.collegeId} />
+          : path === '/tnp/users/students' && canStudents ? <StudentRoster identity={identity} collegeId={access.collegeId} />
+          : admin && (path === '/tnp/users/staff' || path === '/tnp/users/roles')
+            ? <UserManagement key={path} identity={identity} collegeId={access.collegeId} rolesOnly={path.endsWith('/roles')} />
+          : management.length ? <section><PageHeader title="User Management" description="Manage access to your college workspace." />
+              <div className="management-links">{management.map(item => <a className="panel" key={item.href} href={item.href}>{item.label} →</a>)}</div>
+            </section>
+          : canReport ? <PublishedInterestDirectory identity={identity} collegeId={access.collegeId} />
+          : <Notice>No workspace permissions have been assigned. Contact your college administrator.</Notice>}
       </section>
     );
   } else if (access.kind === 'student') {
@@ -487,17 +582,18 @@ export function AccountGate({ identity, path, renderStudent }: {
     }
     content = path === '/account' || !ready
       ? <ProfileForm key={session.user.uid} identity={identity} user={session.user}
-          profile={access.profile} files={access.files}
+          profile={access.profile} files={access.files} photo={access.photo}
           onSave={(profile) => setAccess((current) => current.kind === 'student' ? { ...current, profile } : current)}
-          onAttachmentChange={(kind, uploaded) => setAccess((current) => current.kind === 'student'
-            ? { ...current, files: { ...current.files, [kind]: uploaded } } : current)} />
+          onAttachmentChange={(kind, uploaded, file) => setAccess((current) => current.kind === 'student'
+            ? { ...current, files: { ...current.files, [kind]: uploaded },
+                photo: kind === 'photo' ? file : current.photo } : current)} />
       : path === '/tnp' || path.startsWith('/tnp/')
         ? <section className="panel detail"><h1>Staff access required</h1><p><a href="/">Return to Explore</a></p></section>
         : renderStudent(access.collegeId, access.profile!);
   }
 
   return (
-    <PortalFrame navigation={navigation} section={section}
+    <PortalFrame navigation={navigation} section={section} loading={session.verified && access.kind === 'loading'}
       email={session.user.email} onSignOut={() => {
       setSignOutError(false);
       void signOut(identity.auth).catch(() => setSignOutError(true));

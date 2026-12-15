@@ -5,7 +5,7 @@ import {
 } from 'firebase/firestore/lite';
 import type { Identity } from './firebase';
 import { StudentDetails } from './job-interest';
-import { EmptyState, Notice, PageHeader, SegmentedControl } from './ui';
+import { BrandLoading, EmptyState, Notice, PageHeader, SegmentedControl } from './ui';
 
 type Status = 'pending' | 'approved';
 const pageSize = 50;
@@ -107,7 +107,7 @@ function RosterList({ identity, collegeId, status, onApproved }: {
           setRefresh((value) => value + 1);
         }}>Refresh roster</button>
       </div>
-      {isLoading && <Notice>Loading students…</Notice>}
+      <BrandLoading busy={isLoading} label="Loading student roster…" />
       {!isLoading && rows.length === 0 && <EmptyState title={status === 'pending' ? 'No pending students.' : 'No approved students.'} />}
       {rows.length > 0 && (
         <>
@@ -156,7 +156,7 @@ export function StudentRoster({ identity, collegeId }: { identity: Identity; col
   const [approvedVersion, setApprovedVersion] = useState(0);
   return (
     <section aria-label="Student roster">
-      <PageHeader title="Student roster" description="Review pending requests and approved students." />
+      <PageHeader title="Student management" description="Review pending requests and approved students." />
       <div className="panel section-body">
         <SegmentedControl<Status> label="Roster status" value={status} onChange={(next) => {
           setStatus(next);

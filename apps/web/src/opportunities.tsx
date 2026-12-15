@@ -10,9 +10,13 @@ import { CareersPhoto, EmptyState, Notice } from './ui';
 type StudentEligibility = { campus?: string; batch: number };
 
 export function matchesEligibility(job: Job, profile: StudentEligibility) {
-  return (!job.eligibleCampus || job.eligibleCampus === profile.campus) && (!job.batch || job.batch === profile.batch);
+  const campuses = jobCampuses(job);
+  return (!campuses.length || campuses.some(campus => campus === profile.campus)) && (!job.batch || job.batch === profile.batch);
 }
 
+function jobCampuses(job: Job) {
+  return job.eligibleCampuses?.length ? job.eligibleCampuses : job.eligibleCampus ? [job.eligibleCampus] : [];
+}
 export function Explore({ listings, pagination, profile }: {
   listings: Job[]; pagination?: ReactNode; profile?: StudentEligibility;
 }) {
@@ -22,7 +26,8 @@ export function Explore({ listings, pagination, profile }: {
   const [batch, setBatch] = useState('');
   const [sort, setSort] = useState('newest');
   const [showFilters, setShowFilters] = useState(false);
-  const [eligibleOnly, setEligibleOnly] = useState(false);
+  const [eligibleOnly, setEligibleOnly] = useState(() => new URLSearchParams(location.search).get('eligible') === '1');
+  const [view, setView] = useState<'table' | 'cards'>('table');
   const branches = [...new Set(listings.flatMap((job) => job.branches))].sort();
   const types = [...new Set(listings.map((job) => job.type).filter(Boolean))].sort();
   const batches = [...new Set(listings.flatMap((job) => job.batch === undefined ? [] : [job.batch]))].sort();
@@ -62,12 +67,19 @@ export function Explore({ listings, pagination, profile }: {
       <header className="results-heading discovery-heading">
         <div><h2>Job listings</h2>
           <p aria-live="polite">{results.length} {results.length === 1 ? 'opportunity' : 'opportunities'}</p></div>
+        <div className="account-actions">
+        <label className="sort">View
+          <select value={view} onChange={event => setView(event.target.value === 'cards' ? 'cards' : 'table')}>
+            <option value="table">Table</option><option value="cards">Cards</option>
+          </select>
+        </label>
         <label className="sort">Sort by
           <select value={sort} onChange={(event) => setSort(event.target.value)}>
             <option value="newest">Latest posted</option>
             <option value="deadline">Earliest deadline</option>
           </select>
         </label>
+        </div>
       </header>
       <div className="workspace">
         <aside className="filters" aria-labelledby="filters-title">
@@ -108,10 +120,17 @@ export function Explore({ listings, pagination, profile }: {
             ? 'No opportunities match your search and filters.'
             : 'No jobs have been published yet.'}
             action={listings.length > 0 ? <button className="secondary" onClick={clearFilters}>Clear filters</button> : undefined} />}
-          <ul className="job-list">
+          {view === 'table' && results.length > 0 ? <div className="records-scroll"><table className="records-table">
+            <thead><tr><th scope="col">Opportunity</th><th scope="col">Type</th><th scope="col">Deadline</th>
+              {profile && <th scope="col">Eligibility</th>}</tr></thead>
+            <tbody>{results.map(job => <tr key={job.token}><td><a href={`/j/${job.token}`}>{job.title}</a>
+              <p className="metadata">{[job.company, job.location].filter(Boolean).join(' · ')}</p></td>
+              <td>{job.type || '—'}</td><td>{job.closed ? 'Closed' : job.deadlineAt ? formatDeadline(job.deadlineAt) : '—'}</td>
+              {profile && <td>{matchesEligibility(job, profile) ? 'Eligible' : 'Criteria apply'}</td>}</tr>)}</tbody>
+          </table></div> : view === 'cards' && <ul className="job-list">
             {results.map((job) => <JobCard key={job.token} job={job}
               eligible={profile ? matchesEligibility(job, profile) : undefined} />)}
-          </ul>
+          </ul>}
           {pagination}
         </section>
       </div>
@@ -120,7 +139,7 @@ export function Explore({ listings, pagination, profile }: {
 }
 
 export function JobCard({ job, eligible }: { job: Job; eligible?: boolean }) {
-  const eligibility = [job.eligibleCampus, job.branches.join(' / '), job.batch && `${job.batch} batch`].filter(Boolean).join(' · ');
+  const eligibility = [jobCampuses(job).join(' / '), job.branches.join(' / '), job.batch && `${job.batch} batch`].filter(Boolean).join(' · ');
   return <li className="panel job-card">
     <div className="job-card-heading">
       <span className="company-mark" aria-hidden="true">{job.company.slice(0, 1).toUpperCase()}</span>
@@ -146,8 +165,9 @@ export function JobCard({ job, eligible }: { job: Job; eligible?: boolean }) {
 
 type JobAccess = { identity: Identity; collegeId: string; profile: StudentEligibility };
 
-function JobDetail({ job, access }: { job: Job; access?: JobAccess }) {
+export function JobDetail({ job, access }: { job: Job; access?: JobAccess }) {
   const eligible = !access || matchesEligibility(job, access.profile);
+  const campuses = jobCampuses(job);
   return (
     <article className="job-detail">
       <section className="panel job-detail-content">
@@ -163,8 +183,8 @@ function JobDetail({ job, access }: { job: Job; access?: JobAccess }) {
       </section>
       <aside className="panel job-detail-sidebar" aria-label="Eligibility and application">
       <h2>Application details</h2>
-      {(job.eligibleCampus || job.branches.length > 0 || job.batch || job.deadlineAt || job.minimumCgpa !== undefined) && <dl>
-        {job.eligibleCampus && <><dt>Campus</dt><dd>{job.eligibleCampus}</dd></>}
+      {(campuses.length > 0 || job.branches.length > 0 || job.batch || job.deadlineAt || job.minimumCgpa !== undefined) && <dl>
+        {campuses.length > 0 && <><dt>{campuses.length === 1 ? 'Campus' : 'Campuses'}</dt><dd>{campuses.join(', ')}</dd></>}
         {job.branches.length > 0 && <><dt>Branches</dt><dd>{job.branches.join(', ')}</dd></>}
         {job.batch && <><dt>Graduation year</dt><dd>{job.batch}</dd></>}
         {job.minimumCgpa !== undefined && <><dt>Minimum CGPA</dt><dd>{job.minimumCgpa}</dd></>}
@@ -200,6 +220,7 @@ export function publishedJob(token: string, data: DocumentData): Job {
   return {
     token, company: data.company, title: data.title, type: data.jobType, location: data.location,
     eligibleCampus: data.eligibleCampus || undefined,
+    eligibleCampuses: Array.isArray(data.eligibleCampuses) ? data.eligibleCampuses : undefined,
     batch: data.eligibleYear ? Number(data.eligibleYear) : undefined,
     branches: [], deadlineAt: deadline && Number.isFinite(Date.parse(deadline)) ? deadline : undefined,
     publishedAt: data.publishedAt.toDate().toISOString(), description: data.summary,

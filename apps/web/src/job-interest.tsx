@@ -1,13 +1,62 @@
 import { Fragment, useEffect, useState } from 'react';
 import {
-  collection, doc, documentId, getDoc, getDocs, limit, query, serverTimestamp, setDoc, startAfter, Timestamp, where,
+  collection, doc, documentId, getDoc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, startAfter, Timestamp, where,
   type DocumentData, type QueryDocumentSnapshot,
 } from 'firebase/firestore/lite';
 import type { Identity } from './firebase';
 import { ProfileAttachments } from './profile-attachments';
-import { EmptyState, Notice } from './ui';
+import { EmptyState, Notice, PageHeader } from './ui';
 
 const pageSize = 30;
+
+export function PublishedInterestDirectory({ identity, collegeId }: { identity: Identity; collegeId: string }) {
+  const [jobs, setJobs] = useState<QueryDocumentSnapshot[]>([]);
+  const [selected, setSelected] = useState<QueryDocumentSnapshot>();
+  const [busy, setBusy] = useState(true);
+  const [message, setMessage] = useState('');
+  const [more, setMore] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    const source = collection(identity.db, 'colleges', collegeId, 'publishedJobs');
+    void getDocs(query(source, orderBy('publishedAt', 'desc'), limit(pageSize))).then(result => {
+      if (current) { setJobs(result.docs); setMore(result.docs.length === pageSize); }
+    }).catch(() => { if (current) setMessage('Could not load job reports.'); })
+      .finally(() => { if (current) setBusy(false); });
+    return () => { current = false; };
+  }, [identity, collegeId, attempt]);
+
+  async function loadMore() {
+    const last = jobs.at(-1);
+    if (!last) return;
+    setBusy(true); setMessage('');
+    try {
+      const source = collection(identity.db, 'colleges', collegeId, 'publishedJobs');
+      const page = await getDocs(query(source, orderBy('publishedAt', 'desc'), startAfter(last), limit(pageSize)));
+      setJobs(previous => [...previous, ...page.docs]);
+      setMore(page.docs.length === pageSize);
+    } catch { setMessage('Could not load more reports.'); }
+    finally { setBusy(false); }
+  }
+
+  return <section><PageHeader title="Interest reports" />
+    <div className="panel">
+      {selected ? <JobInterest key={selected.id} identity={identity} collegeId={collegeId} jobId={selected.id}
+        title={String(selected.get('title'))} onBack={() => setSelected(undefined)} /> : <>
+        {message && <Notice error action={<button className="secondary" onClick={() => {
+          setMessage(''); setBusy(true); setAttempt(value => value + 1);
+        }}>Retry</button>}>{message}</Notice>}
+        {busy && <Notice>Loading reports…</Notice>}
+        {!busy && !message && !jobs.length && <EmptyState title="No published jobs to report on." />}
+        <ul className="roster-list">{jobs.map(job => <li key={job.id}><div><strong>{String(job.get('title'))}</strong>
+          <p className="metadata">{String(job.get('company'))}</p></div>
+          <button className="secondary" onClick={() => setSelected(job)}>View report</button></li>)}</ul>
+        {more && <button className="secondary" disabled={busy} onClick={() => void loadMore()}>Load more</button>}
+      </>}
+    </div>
+  </section>;
+}
 type Row = { uid: string; email: string; requestedAt?: Date };
 type StatusFilter = 'all' | 'requested' | 'unrecorded';
 const dateFormat = new Intl.DateTimeFormat('en-IN', {

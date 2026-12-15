@@ -13,6 +13,7 @@ export interface Job {
   applicationEnabled?: boolean;
   closed?: boolean;
   eligibleCampus?: string;
+  eligibleCampuses?: string[];
 }
 
 export const jobs: Job[] = [

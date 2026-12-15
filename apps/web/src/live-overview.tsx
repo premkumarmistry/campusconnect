@@ -3,7 +3,7 @@ import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore/l
 import type { Identity } from './firebase';
 import { formatDeadline, type Job } from './jobs';
 import { JobCard, matchesEligibility, publishedJob } from './opportunities';
-import { CareersPhoto, EmptyState, Notice, PageHeader } from './ui';
+import { EmptyState, Notice, PageHeader } from './ui';
 
 const jobLimit = 20;
 type Profile = { name: string; campus?: string; batch: number };
@@ -14,8 +14,14 @@ function Metrics({ values }: { values: [string, number][] }) {
     <div className="panel" key={label}><dt>{label}</dt><dd>{count}</dd></div>)}</dl>;
 }
 
-export function LiveOverview({ identity, collegeId, profile, canReport = false }: {
-  identity: Identity; collegeId: string; profile?: Profile; canReport?: boolean;
+function HomeJobs({ jobs, profile }: { jobs: Job[]; profile: Profile }) {
+  if (!jobs.length) return <EmptyState title="No opportunities to display." />;
+  return <ul className="job-list home-job-list">{jobs.map(job =>
+    <JobCard key={job.token} job={job} eligible={matchesEligibility(job, profile)} />)}</ul>;
+}
+
+export function LiveOverview({ identity, collegeId, profile, canReport = false, canCreate = true }: {
+  identity: Identity; collegeId: string; profile?: Profile; canReport?: boolean; canCreate?: boolean;
 }) {
   const [data, setData] = useState<Overview>();
   const [error, setError] = useState(false);
@@ -55,26 +61,38 @@ export function LiveOverview({ identity, collegeId, profile, canReport = false }
   const closing = open.filter(job => job.deadlineAt && Date.parse(job.deadlineAt) - Date.now() <= 259200000)
     .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
   const recommended = profile ? open.filter(job => matchesEligibility(job, profile)) : [];
-  return <section className="live-overview">
-    {profile ? <header className="live-welcome"><div><h1>Welcome, {profile.name.trim().split(/\s+/)[0]}</h1>
-      <p>Discover opportunities that fit your profile.</p><a className="primary" href="/">Explore opportunities →</a></div>
-      <CareersPhoto className="live-welcome-photo" />
-    </header> : <PageHeader title="Placement overview" description="Recent opportunities and recorded engagement."
-      action={<a className="primary" href="/tnp/jobs/new">Create opportunity</a>} />}
+  return <section className={profile ? 'live-overview student-home' : 'live-overview'}>
+    {profile ? <header className="home-welcome">
+      <div className="home-welcome-copy">
+        <h1>Welcome, {profile.name.trim() || 'student'}</h1>
+      </div>
+      <a className="primary" href="/">Explore opportunities <span aria-hidden="true">→</span></a>
+    </header>
+      : <PageHeader title="Placement overview" description="Recent opportunities and recorded engagement."
+      action={canCreate && <a className="primary" href="/tnp/jobs/new">Create opportunity</a>} />}
     {error && <Notice error action={<button className="secondary" onClick={() => {
       setError(false); setAttempt(value => value + 1);
     }}>Try again</button>}>The overview couldn’t load.</Notice>}
     {!data && !error && <div className="live-skeleton panel" role="status">Loading overview…</div>}
     {data && (profile ? <>
-      <Metrics values={[[ 'Open in latest 20', open.length ], ['Eligible in latest 20', recommended.length],
-        ['Interested jobs loaded', data.interests], ['Saved jobs loaded', data.saved]]} />
-      <div className="live-overview-columns"><section><h2>Recommended opportunities</h2>
-        {recommended.length ? <ul className="job-list">{recommended.slice(0, 2).map(job => <JobCard key={job.token} job={job} eligible />)}</ul>
-          : <EmptyState title="No recent jobs match your profile." />}
-        <h2>Recently added</h2>
-        {data.jobs.length ? <ul className="job-list">{data.jobs.slice(0, 2).map(job => <JobCard key={job.token} job={job} />)}</ul>
-          : <EmptyState title="There are no published opportunities yet." />}
-      </section><aside className="panel live-deadlines"><h2>Upcoming deadlines</h2>
+      <div className="home-shortcuts" aria-label="Job activity">
+        {([
+          ['Open opportunities', '/', open.length, jobLimit],
+          ['Eligible opportunities', '/?eligible=1', recommended.length, jobLimit],
+          ['Interested jobs', '/opportunities', data.interests, 20],
+          ['Saved jobs', '/saved', data.saved, 20],
+        ] as const).map(([label, href, count, cap]) => <a className="panel home-shortcut" key={label} href={href}>
+          <span>{label}</span><strong>{count}{!href.startsWith('/?') && href !== '/' && cap === count ? '+' : ''}</strong>
+          {href.startsWith('/?') || href === '/' ? <small>From the latest {jobLimit} postings</small> : null}
+        </a>)}
+      </div>
+      <div className="live-overview-columns home-content"><div className="home-feed"><section aria-labelledby="home-recommended">
+        <h2 id="home-recommended">Recommended for you</h2>
+        <HomeJobs jobs={recommended.slice(0, 2)} profile={profile} />
+      </section><section aria-labelledby="home-recent">
+        <h2 id="home-recent">Recently added</h2>
+        <HomeJobs jobs={data.jobs.slice(0, 2)} profile={profile} />
+      </section></div><aside className="panel live-deadlines home-deadlines"><h2>Upcoming deadlines</h2>
         {closing.length ? <ul>{closing.map(job => <li key={job.token}><a href={`/j/${job.token}`}>
           <span><strong>{job.title}</strong><small>{job.company}</small></span>
           <time dateTime={job.deadlineAt}>{formatDeadline(job.deadlineAt!)}</time></a></li>)}</ul>

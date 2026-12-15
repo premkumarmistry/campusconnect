@@ -37,7 +37,7 @@ service cloud.firestore {
       let pending = get(requestEntry(uid)).data;
       return data.keys().hasAll(['active', 'collegeId', 'email', 'role'])
         && data.keys().hasOnly(['active', 'collegeId', 'email', 'role'])
-        && rosterAdmin(data.collegeId)
+        && staffPermission(data.collegeId, 'students')
         && uid != request.auth.uid
         && data.active == true
         && data.role == 'student'
@@ -81,18 +81,58 @@ service cloud.firestore {
     }
 
     function jobStaff(collegeId) {
+      return staffPermission(collegeId, 'jobs');
+    }
+
+    function staffRole(collegeId, roleId) {
+      return /databases/$(database)/documents/colleges/$(collegeId)/staffRoles/$(roleId);
+    }
+
+    function staffPermission(collegeId, permission) {
       let member = get(rosterEntry(request.auth.uid)).data;
       return request.auth.token.email_verified == true
         && member.email == request.auth.token.email
         && member.active == true
         && member.collegeId == collegeId
-        && member.role in ['admin', 'coordinator'];
+        && (member.role == 'admin' || (member.role == 'coordinator' && permission == 'jobs')
+          || (member.role == 'staff' && permission in get(staffRole(collegeId, member.roleId)).data.permissions));
+    }
+
+    function validStaffMember(data) {
+      return data.keys().hasOnly(['email', 'collegeId', 'active', 'role', 'roleId'])
+        && data.active == true && data.role == 'staff' && data.roleId is string
+        && exists(staffRole(data.collegeId, data.roleId));
+    }
+
+    function canInviteStaff(uid, data) {
+      let pending = get(requestEntry(uid)).data;
+      return rosterAdmin(data.collegeId) && uid != request.auth.uid && validStaffMember(data)
+        && pending.emailVerified == true && pending.email == data.email
+        && pending.collegeId == data.collegeId && !existsAfter(requestEntry(uid));
+    }
+
+    match /colleges/{collegeId}/staffRoles/{roleId} {
+      allow get: if request.auth != null && (rosterAdmin(collegeId) ||
+        (ownsAccount(request.auth.uid) && assignedRole(collegeId, roleId)));
+      allow list: if request.auth != null && request.query.limit <= 50 && rosterAdmin(collegeId);
+      allow create, update: if request.auth != null && rosterAdmin(collegeId)
+        && request.resource.data.keys().hasOnly(['name', 'permissions'])
+        && validText(request.resource.data.name, 60)
+        && request.resource.data.permissions is list && request.resource.data.permissions.size() <= 3
+        && request.resource.data.permissions.size() == request.resource.data.permissions.toSet().size()
+        && request.resource.data.permissions.hasOnly(['jobs', 'reports', 'students']);
+    }
+
+    function assignedRole(collegeId, roleId) {
+      let member = get(rosterEntry(request.auth.uid)).data;
+      return member.active == true && member.email == request.auth.token.email
+        && member.collegeId == collegeId && member.role == 'staff' && member.roleId == roleId;
     }
 
     function validJobDraft(data) {
       let fields = ['company', 'title', 'jobType', 'location', 'deadline',
         'destinationUrl', 'sourceText', 'createdBy', 'updatedAt', 'version'];
-      return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['summary', 'eligibleCampus', 'eligibleYear']))
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['summary', 'eligibleCampus', 'eligibleCampuses', 'eligibleYear']))
         && data.company is string && data.company.size() <= 120
         && data.title is string && data.title.size() <= 160
         && data.jobType in ['', 'Full-time', 'Internship', 'Apprenticeship']
@@ -105,11 +145,21 @@ service cloud.firestore {
         && data.sourceText is string && data.sourceText.size() <= 12000
         && data.sourceText.matches('(?s).*[^\\s].*')
         && data.get('summary', '') is string && data.get('summary', '').size() <= 4000
-        && data.get('eligibleCampus', '') in ['', 'Thane', 'Kharghar', 'Pune', 'Nagpur']
+        && validCampuses(data)
         && data.get('eligibleYear', '') is string
         && data.get('eligibleYear', '').matches('^($|20[0-9]{2}$|2100$)')
         && data.updatedAt == request.time
         && data.version is int;
+    }
+
+    function validCampuses(data) {
+      let selected = data.get('eligibleCampuses', []);
+      let legacy = data.get('eligibleCampus', '');
+      return legacy in ['', 'Thane', 'Kharghar', 'Pune', 'Nagpur']
+        && selected is list && selected.size() <= 4
+        && selected.hasOnly(['Thane', 'Kharghar', 'Pune', 'Nagpur'])
+        && selected.toSet().size() == selected.size()
+        && (selected.size() == 0 || legacy == '');
     }
 
     function noLinks(text) {
@@ -136,7 +186,7 @@ service cloud.firestore {
       let draft = getAfter(/databases/$(database)/documents/colleges/$(collegeId)/jobDrafts/$(jobId)).data;
       let destination = getAfter(jobDestination(collegeId, jobId)).data;
       let fields = ['company', 'title', 'jobType', 'location', 'deadline', 'summary', 'version', 'publishedAt', 'applicationEnabled'];
-      return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['eligibleCampus', 'eligibleYear']))
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['eligibleCampus', 'eligibleCampuses', 'eligibleYear']))
         && jobId.matches('^[A-Za-z0-9]{20}$')
         && data.version == draft.version && data.publishedAt == request.time
         && data.applicationEnabled == true
@@ -146,6 +196,8 @@ service cloud.firestore {
         && data.jobType == draft.jobType && data.location == draft.location
         && data.deadline == draft.deadline && data.summary == draft.get('summary', '')
         && data.get('eligibleCampus', '') == draft.get('eligibleCampus', '')
+        && data.get('eligibleCampuses', []) == draft.get('eligibleCampuses', [])
+        && validCampuses(data)
         && data.get('eligibleYear', '') == draft.get('eligibleYear', '')
         && noLinks(data.company) && noLinks(data.title) && noLinks(data.location) && noLinks(data.summary);
     }
@@ -176,14 +228,16 @@ service cloud.firestore {
     }
 
     function eligibleForPublication(publication) {
-      let campus = publication.get('eligibleCampus', '');
+      let legacy = publication.get('eligibleCampus', '');
+      let campuses = publication.get('eligibleCampuses', legacy == '' ? [] : [legacy]);
       let year = publication.get('eligibleYear', '');
-      return (campus == '' && year == '') || matchesEligibility(campus, year);
+      let allowed = campuses.size() == 0 && legacy != '' ? [legacy] : campuses;
+      return (allowed.size() == 0 && year == '') || matchesEligibility(allowed, year);
     }
 
-    function matchesEligibility(campus, year) {
+    function matchesEligibility(campuses, year) {
       let profile = get(/databases/$(database)/documents/students/$(request.auth.uid)).data;
-      return (campus == '' || campus == profile.campus)
+      return (campuses.size() == 0 || profile.campus in campuses)
         && (year == '' || int(year) == profile.batch);
     }
 
@@ -207,28 +261,32 @@ service cloud.firestore {
 
     function canReadStudentProfile(uid) {
       let member = get(rosterEntry(uid)).data;
-      return member.role == 'student' && rosterAdmin(member.collegeId);
+      return member.role == 'student' && (staffPermission(member.collegeId, 'students') || staffPermission(member.collegeId, 'reports'));
     }
 
     function canReadPublishedJobs(collegeId) {
-      return jobStaff(collegeId)
+      return jobStaff(collegeId) || staffPermission(collegeId, 'reports')
         || studentAtCollege(collegeId, request.auth.uid);
     }
 
     match /memberships/{uid} {
       allow get: if ownsAccount(uid) || (request.auth != null && resource.data.role == 'student'
-        && rosterAdmin(resource.data.collegeId));
+        && (staffPermission(resource.data.collegeId, 'students') || staffPermission(resource.data.collegeId, 'reports')));
       allow list: if request.auth != null && request.query.limit <= 50
-        && resource.data.role == 'student' && resource.data.active == true
-        && rosterAdmin(resource.data.collegeId);
+        && ((resource.data.role == 'student' && resource.data.active == true && staffPermission(resource.data.collegeId, 'students'))
+          || (resource.data.role in ['admin', 'coordinator', 'staff'] && rosterAdmin(resource.data.collegeId)));
       allow create: if request.auth != null
-        && canApproveStudent(uid, request.resource.data);
+        && (canApproveStudent(uid, request.resource.data) || canInviteStaff(uid, request.resource.data));
+      allow update: if request.auth != null && uid != request.auth.uid
+        && resource.data.role in ['coordinator', 'staff']
+        && rosterAdmin(resource.data.collegeId) && validStaffMember(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'roleId']);
     }
 
     match /studentRequests/{uid} {
       allow get: if request.auth != null && request.auth.uid == uid;
       allow list: if request.auth != null && request.query.limit <= 50
-        && rosterAdmin(resource.data.collegeId);
+        && staffPermission(resource.data.collegeId, 'students');
       allow create, update: if request.auth != null && request.auth.uid == uid
         && !exists(rosterEntry(uid))
         && request.resource.data.keys().hasAll(['collegeId', 'email', 'emailVerified'])
@@ -236,9 +294,10 @@ service cloud.firestore {
         && request.resource.data.collegeId == 'rtmssu'
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.emailVerified == request.auth.token.email_verified;
-      allow delete: if request.auth != null && rosterAdmin(resource.data.collegeId)
+      allow delete: if request.auth != null
         && !exists(rosterEntry(uid))
-        && getAfter(rosterEntry(uid)).data.role == 'student'
+        && ((getAfter(rosterEntry(uid)).data.role == 'student' && staffPermission(resource.data.collegeId, 'students'))
+          || (getAfter(rosterEntry(uid)).data.role == 'staff' && rosterAdmin(resource.data.collegeId)))
         && getAfter(rosterEntry(uid)).data.active == true
         && getAfter(rosterEntry(uid)).data.collegeId == resource.data.collegeId
         && getAfter(rosterEntry(uid)).data.email == resource.data.email;
@@ -290,14 +349,14 @@ service cloud.firestore {
 
       match /interests/{uid} {
         allow get: if studentAtCollege(collegeId, uid);
-        allow list: if request.auth != null && request.query.limit <= 50 && rosterAdmin(collegeId);
+        allow list: if request.auth != null && request.query.limit <= 50 && staffPermission(collegeId, 'reports');
         allow create: if studentAtCollege(collegeId, uid)
           && validInterest(collegeId, jobId, uid, request.resource.data);
       }
 
       match /linkRequests/{uid} {
         allow get: if studentAtCollege(collegeId, uid);
-        allow list: if request.auth != null && request.query.limit <= 50 && rosterAdmin(collegeId);
+        allow list: if request.auth != null && request.query.limit <= 50 && staffPermission(collegeId, 'reports');
         allow create: if studentAtCollege(collegeId, uid)
           && exists(jobInterest(collegeId, jobId, uid))
           && applicationOpen(collegeId, jobId, get(jobDestination(collegeId, jobId)).data)
@@ -306,7 +365,7 @@ service cloud.firestore {
       }
 
       match /reportExports/{exportId} {
-        allow create: if request.auth != null && rosterAdmin(collegeId)
+        allow create: if request.auth != null && staffPermission(collegeId, 'reports')
           && exists(publishedJob(collegeId, jobId))
           && request.resource.data.keys().hasOnly(['exportedBy', 'exportedAt', 'rowCount', 'statusFilter'])
           && request.resource.data.exportedBy == request.auth.uid

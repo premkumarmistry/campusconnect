@@ -99,3 +99,289 @@ input, select, textarea { border-color: #b4c0cd; }
   .portal-menu a, .primary, .secondary, .text-button, .job-card { transition: none; }
   .portal-menu a:active, .primary:active:not(:disabled), .secondary:active:not(:disabled), .job-card:hover { transform: none; }
 }
+
+/* Shared visual system for the live student and TNP workspaces. */
+.portal--erp {
+  --ink: #17283e;
+  --muted: #627186;
+  --canvas: #f4f7fb;
+  --surface: #fff;
+  --border: #e1e8f0;
+  --control-border: #b6c4d3;
+  --accent: #2868a8;
+  --accent-strong: #1d568f;
+  --accent-soft: #eaf3fc;
+  --radius: 1rem;
+  --shadow: 0 2px 6px #18314b08, 0 12px 30px #18314b08;
+  background: radial-gradient(ellipse at 86% 0%, #e8f2fd80, transparent 34rem), var(--canvas);
+}
+.portal--erp h1, .portal--erp h2, .portal--erp h3 { letter-spacing: -.035em; }
+.portal--erp h1 { font-size: clamp(1.7rem, 3.3vw, 2.45rem); }
+.portal--erp h2 { font-size: clamp(1.08rem, 1.8vw, 1.25rem); }
+.portal--erp .site-header {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  border-bottom-color: #e5ebf2d9;
+  background: #ffffffeb;
+  backdrop-filter: blur(18px);
+}
+.portal--erp .header-content { min-height: 4.25rem; }
+.portal--erp .brand-logo { width: 3.5rem; }
+.portal--erp .brand-wordmark strong { font-size: 1.04rem; }
+.portal--erp.portal--workspace { grid-template-columns: 15.25rem minmax(0, 1fr); }
+.portal--erp.portal--workspace .portal-navigation {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow-y: auto;
+  padding: 1.2rem .9rem;
+  background: #152840;
+  border-color: #213750;
+}
+.portal--erp.portal--workspace .portal-navigation .brand {
+  border-color: #ffffff20;
+  margin-bottom: 1.2rem;
+}
+.portal--erp.portal--workspace .portal-navigation :is(.brand, .brand small, .portal-navigation-title) { color: #c5d3e2; }
+.portal--erp.portal--workspace .portal-navigation .brand-wordmark { border-color: #ffffff30; }
+.portal--erp.portal--workspace .portal-menu { gap: .38rem; }
+.portal--erp.portal--workspace .portal-menu a,
+.portal--erp.portal--workspace .portal-menu-folder summary {
+  min-height: 2.85rem;
+  color: #c5d3e2;
+  border-radius: .72rem;
+  transition: background-color 180ms ease, color 180ms ease, transform 180ms var(--settle);
+}
+.portal--erp.portal--workspace .portal-menu a:hover,
+.portal--erp.portal--workspace .portal-menu-folder summary:hover {
+  color: #fff;
+  background: #ffffff12;
+  transform: translateX(2px);
+}
+.portal--erp.portal--workspace .portal-menu a[aria-current="page"],
+.portal--erp.portal--workspace .portal-menu-folder[open] summary {
+  color: #fff;
+  background: #2a527b;
+  box-shadow: inset 3px 0 #83b9ee;
+}
+.portal--erp.portal--workspace .portal-menu-icon {
+  width: 1.85rem;
+  height: 1.85rem;
+  border-radius: .58rem;
+  color: #d7e8f8;
+  background: #ffffff12;
+}
+.portal--erp.portal--workspace .portal-menu a[aria-current="page"] .portal-menu-icon { color: #fff; background: #ffffff1c; }
+.portal--erp .portal-theme { background: #ffffff0c; border-color: #ffffff22; }
+.portal--erp .portal-theme button { color: #c5d3e2; }
+.portal--erp .portal-theme button[aria-pressed="true"] { color: #fff; background: #ffffff18; border-color: #ffffff20; }
+.portal--erp.portal--workspace .portal-main {
+  width: min(94rem, calc(100% - 3.25rem));
+  padding-top: clamp(1.4rem, 3vw, 2.4rem);
+}
+.portal--erp .workspace-header-title > span { letter-spacing: .035em; text-transform: uppercase; }
+.portal--erp .portal-signout { min-height: 2.55rem; padding-inline: .8rem; }
+.portal--erp .page-heading { align-items: center; border: 0; padding: 0; margin-bottom: 1.35rem; }
+.portal--erp .page-heading p { max-width: 62ch; }
+.portal--erp .panel,
+.portal--erp .explore-hero,
+.portal--erp .profile-banner,
+.portal--erp .job-editor-section,
+.portal--erp .records-scroll {
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.portal--erp .panel { border-color: var(--border); }
+.portal--erp .primary,
+.portal--erp .secondary,
+.portal--erp .text-button,
+.portal--erp .portal-signout {
+  border-radius: .72rem;
+  transition: transform 180ms var(--settle), box-shadow 180ms ease, background-color 180ms ease, border-color 180ms ease;
+}
+.portal--erp .primary {
+  background: linear-gradient(135deg, #3178bb, #245c98);
+  border-color: #245c98;
+  box-shadow: 0 3px 8px #245c9826;
+}
+.portal--erp .primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #2869a8, #1d568f);
+  box-shadow: 0 5px 14px #245c9833;
+  transform: translateY(-1px);
+}
+.portal--erp .secondary:hover:not(:disabled),
+.portal--erp .portal-signout:hover:not(:disabled) { transform: translateY(-1px); }
+.portal--erp input,
+.portal--erp select,
+.portal--erp textarea {
+  border-radius: .72rem;
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+}
+.portal--erp input:focus,
+.portal--erp select:focus,
+.portal--erp textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px #2868a81a;
+  outline: 0;
+}
+.portal--erp .explore-hero {
+  gap: 1.5rem;
+  padding: clamp(1.5rem, 3.8vw, 2.65rem);
+  border-color: #dce8f4;
+  background: radial-gradient(ellipse at 0% 100%, #eaf3fc 0, transparent 52%), linear-gradient(125deg, #fff 30%, #f8fbff);
+}
+.portal--erp .explore-hero h1 { max-width: 14ch; font-size: clamp(2.15rem, 4.3vw, 3.5rem); }
+.portal--erp .explore-photo { display: inline-block; }
+.portal--erp .explore-hero p { max-width: 42ch; }
+.portal--erp .explore-hero input { min-height: 3.25rem; background: #fff; }
+.portal--erp .filters { border-radius: .9rem; box-shadow: 0 2px 8px #18314b08; }
+.portal--erp .records-scroll { overflow: hidden; }
+.portal--erp .records-table th { background: #f3f7fb; }
+.portal--erp .records-table td,
+.portal--erp .records-table th { padding: .8rem .95rem; }
+.portal--erp .records-table tbody tr { transition: background-color 160ms ease; }
+.portal--erp .job-card {
+  border-radius: 1rem;
+  transition: transform 200ms var(--settle), box-shadow 200ms ease, border-color 200ms ease;
+}
+.portal--erp .job-card:hover {
+  border-color: #c5d9ec;
+  box-shadow: 0 8px 24px #18314b12;
+  transform: translateY(-3px);
+}
+.portal--erp .company-mark { border-radius: .85rem; }
+.portal--erp .job-detail-content { border-top-width: 4px; }
+.portal--erp .job-detail-sidebar { border-radius: 1rem; }
+.portal--erp .live-metrics .panel { border-top-width: 3px; border-radius: .9rem; }
+.portal--erp .live-metrics dd,
+.portal--erp .home-shortcut strong { letter-spacing: -.045em; }
+.portal--erp .home-welcome {
+  position: relative;
+  overflow: hidden;
+  padding: 1.3rem 1.45rem;
+  border: 1px solid var(--border);
+  border-radius: 1.1rem;
+  background: linear-gradient(115deg, #fff 45%, #edf5fd);
+}
+.portal--erp .home-welcome::after {
+  content: '';
+  position: absolute;
+  width: 12rem;
+  height: 12rem;
+  right: -3rem;
+  top: -7rem;
+  border: 1.4rem solid #2868a80a;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.portal--erp[data-theme="dark"] .explore-hero {
+  border-color: var(--border);
+  background: radial-gradient(ellipse at 0% 100%, #253e59 0, transparent 52%), var(--surface);
+}
+.portal--erp[data-theme="dark"] .home-welcome {
+  background: linear-gradient(115deg, var(--surface) 45%, #1d334c);
+}
+.portal--erp .home-shortcut { transition: transform 180ms var(--settle), box-shadow 180ms ease, border-color 180ms ease; }
+.portal--erp .home-shortcut:hover {
+  border-color: #c5d9ec;
+  box-shadow: 0 8px 24px #18314b10;
+  transform: translateY(-3px);
+}
+.portal--erp .management-tabs,
+.portal--erp .segmented { border-radius: .85rem; }
+.portal--erp .roster-list li,
+.portal--erp .job-editor-preview,
+.portal--erp .profile-attachment { border-radius: .82rem; }
+.portal--erp .notice { border-radius: .82rem; }
+.portal--erp .empty-state { border-radius: 1rem; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .portal--erp .portal-main > :not(.brand-loading) { animation: portal-enter 420ms var(--settle) both; }
+  .portal--erp .portal-main > :nth-child(2) { animation-delay: 45ms; }
+  .portal--erp .portal-main > :nth-child(3) { animation-delay: 90ms; }
+  .portal--erp .portal-main > :nth-child(n+4) { animation-delay: 130ms; }
+}
+@media (max-width: 760px) {
+  .portal--erp.portal--workspace .portal-navigation,
+  .portal--erp.portal--staff .portal-navigation {
+    position: fixed;
+    top: auto;
+    height: auto;
+    overflow: visible;
+    background: #152840f5;
+    border-color: #30455f;
+    box-shadow: 0 12px 34px #0e1c2d30;
+  }
+  .portal--erp.portal--workspace .portal-menu a,
+  .portal--erp.portal--workspace .portal-menu-folder summary {
+    min-height: 3rem;
+    color: #c5d3e2;
+    transform: none;
+  }
+  .portal--erp.portal--workspace .portal-menu a[aria-current="page"],
+  .portal--erp.portal--workspace .portal-menu-folder[open] summary {
+    color: #fff;
+    background: #2a527b;
+    box-shadow: inset 0 -2px #83b9ee;
+  }
+  .portal--erp.portal--workspace .portal-main { width: calc(100% - 2rem); }
+  .portal--erp .explore-hero { padding: 1.35rem; }
+  .portal--erp .explore-hero h1 { font-size: clamp(2rem, 8vw, 2.8rem); }
+  .portal--erp .portal-theme { display: none; }
+  .portal--erp .portal-theme-mobile { display: inline-flex; align-items: center; justify-content: center; }
+}
+@media (max-width: 520px) {
+  .portal--erp .header-content { min-height: 3.8rem; }
+  .portal--erp .brand-logo { width: 2.85rem; }
+  .portal--erp .brand-wordmark { padding-inline-start: .55rem; }
+  .portal--erp .brand-wordmark strong { font-size: .95rem; }
+  .portal--erp .brand-wordmark small { font-size: .64rem; }
+  .portal--erp .page-heading { gap: .7rem; }
+  .portal--erp .page-heading > .primary,
+  .portal--erp .page-heading > .secondary { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .portal--erp .portal-main > :not(.brand-loading) { animation: none; }
+  .portal--erp .portal-menu a,
+  .portal--erp .portal-menu-folder summary,
+  .portal--erp .primary,
+  .portal--erp .secondary,
+  .portal--erp .text-button,
+  .portal--erp .portal-signout,
+  .portal--erp .job-card,
+  .portal--erp .home-shortcut,
+  .portal--erp input,
+  .portal--erp select,
+  .portal--erp textarea { transition: none; }
+  .portal--erp .job-card:hover,
+  .portal--erp .home-shortcut:hover,
+  .portal--erp .primary:hover:not(:disabled) { transform: none; }
+}
+.auth-layout {
+  background:
+    radial-gradient(ellipse at 100% 100%, #eaf3fc 0, transparent 42rem),
+    #f7f9fc;
+}
+.auth-feature {
+  background:
+    radial-gradient(ellipse at 90% 8%, #315c84 0, transparent 48%),
+    linear-gradient(145deg, #152840, #101c2c);
+}
+.portal--erp .auth-layout .auth-panel {
+  border: 1px solid #e6ecf2;
+  border-radius: 1.15rem;
+  background: #ffffffed;
+  box-shadow: 0 16px 48px #19314b0c;
+}
+.auth-layout .auth-panel h1 { font-size: clamp(1.8rem, 3.5vw, 2.25rem); }
+.auth-layout .auth-panel input { border-radius: .72rem; }
+.auth-layout .auth-panel input:focus {
+  border-color: #2868a8;
+  box-shadow: 0 0 0 3px #2868a81a;
+  outline: 0;
+}
+.auth-layout .auth-feature-copy { animation: portal-enter 520ms var(--settle) both; }
+@media (prefers-reduced-motion: reduce) {
+  .auth-layout .auth-feature-copy { animation: none; }
+}

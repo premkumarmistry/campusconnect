@@ -9,6 +9,7 @@ import { JobInterest } from './job-interest';
 import { applicationUrl, extractJobFields, jobTypes, limits } from './job-import';
 import { campuses } from './campuses';
 import { formatDeadline } from './jobs';
+import { JobDetail } from './opportunities';
 import { EmptyState, Notice, PageHeader } from './ui';
 
 const pageSize = 30;
@@ -23,16 +24,22 @@ type DraftFields = {
   sourceText: string;
   summary: string;
   eligibleCampus: string;
+  eligibleCampuses: string[];
   eligibleYear: string;
 };
 type Draft = DraftFields & { id: string; version: number };
 type PublishedJob = Pick<Draft, 'company' | 'title' | 'jobType' | 'location' | 'deadline' | 'summary' | 'version'>
-  & Partial<Pick<Draft, 'eligibleCampus' | 'eligibleYear'>>
+  & Partial<Pick<Draft, 'eligibleCampus' | 'eligibleCampuses' | 'eligibleYear'>>
   & { applicationEnabled?: boolean; closedAt?: Timestamp };
 const emptyDraft: DraftFields = {
   company: '', title: '', jobType: '', location: '', deadline: '', destinationUrl: '', sourceText: '', summary: '',
-  eligibleCampus: '', eligibleYear: '',
+  eligibleCampus: '', eligibleCampuses: [], eligibleYear: '',
 };
+const cities = ['Ahmedabad', 'Bengaluru', 'Bhopal', 'Bhubaneswar', 'Chandigarh', 'Chennai', 'Coimbatore',
+  'Delhi', 'Faridabad', 'Ghaziabad', 'Goa', 'Gurugram', 'Hyderabad', 'Indore', 'Jaipur', 'Kalyan',
+  'Kanpur', 'Kharghar', 'Kochi', 'Kolkata', 'Lucknow', 'Ludhiana', 'Mumbai', 'Mysuru', 'Nagpur',
+  'Nashik', 'Navi Mumbai', 'Noida', 'Patna', 'Pune', 'Raipur', 'Rajkot', 'Ranchi', 'Remote',
+  'Surat', 'Thane', 'Thiruvananthapuram', 'Vadodara', 'Varanasi', 'Vijayawada', 'Visakhapatnam'];
 
 function publicationIssue(fields: DraftFields) {
   if (!fields.company.trim() || !fields.title.trim()) return 'Enter a company and job title before publishing.';
@@ -50,7 +57,7 @@ function publicationIssue(fields: DraftFields) {
 function writePublication(batch: WriteBatch, identity: Identity, collegeId: string, draft: Draft) {
   const { company, title, jobType, location, deadline, version } = draft;
   const published = { company, title, jobType, location, deadline, version, summary: draft.summary ?? '', applicationEnabled: true,
-    eligibleCampus: draft.eligibleCampus ?? '', eligibleYear: draft.eligibleYear ?? '' };
+    eligibleCampus: draft.eligibleCampus ?? '', eligibleCampuses: draft.eligibleCampuses ?? [], eligibleYear: draft.eligibleYear ?? '' };
   // Midnight after the deadline in India is 18:30 UTC on the deadline date.
   const closesAt = deadline ? Timestamp.fromDate(new Date(`${deadline}T18:30:00Z`)) : null;
   batch.set(doc(identity.db, 'colleges', collegeId, 'publishedJobs', draft.id), {
@@ -78,7 +85,8 @@ function whatsAppMessage(job: PublishedJob, shareUrl: string) {
     `*Job type:* ${job.jobType || 'Not specified'}`,
     `*Location:* ${job.location || 'Not specified'}`,
     `*Application deadline:* ${deadline}`,
-    ...(job.eligibleCampus ? [`*Eligible campus:* ${job.eligibleCampus}`] : []),
+    ...(job.eligibleCampuses?.length ? [`*Eligible campuses:* ${job.eligibleCampuses.join(', ')}`]
+      : job.eligibleCampus ? [`*Eligible campus:* ${job.eligibleCampus}`] : []),
     ...(job.eligibleYear ? [`*Eligible graduation year:* ${job.eligibleYear}`] : []),
     ...(job.summary ? ['', '*About the role*', job.summary] : []),
     '',
@@ -95,12 +103,20 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
   onSave: (fields: DraftFields, draft: Draft | null, publish: boolean) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [fields, setFields] = useState<DraftFields>(() => ({ ...emptyDraft, ...draft }));
+  const [fields, setFields] = useState<DraftFields>(() => ({
+    ...emptyDraft, ...draft, eligibleCampus: '',
+    eligibleCampuses: draft?.eligibleCampuses?.length ? draft.eligibleCampuses : draft?.eligibleCampus ? [draft.eligibleCampus] : [],
+  }));
   const [saving, setSaving] = useState(false);
+  const [preview, setPreview] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
   const [duplicate, setDuplicate] = useState<{ matches: DraftMatch[]; fields: DraftFields; publish: boolean }>();
 
-  function change(field: keyof DraftFields, value: string) {
+  const year = Number(new Intl.DateTimeFormat('en-IN', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format());
+  const years = [...new Set([...Array.from({ length: 9 }, (_, index) => String(year - 4 + index)),
+    ...(fields.eligibleYear ? [fields.eligibleYear] : [])])].sort();
+
+  function change<K extends keyof DraftFields>(field: K, value: DraftFields[K]) {
     setDuplicate(undefined);
     setFields((current) => ({ ...current, [field]: value }));
   }
@@ -118,7 +134,7 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
         company: fields.company.trim(), title: fields.title.trim(), jobType: fields.jobType,
         location: fields.location.trim(), deadline: fields.deadline, destinationUrl,
         sourceText: fields.sourceText.trim(), summary: fields.summary.trim(),
-        eligibleCampus: fields.eligibleCampus, eligibleYear: fields.eligibleYear ? String(Number(fields.eligibleYear)) : '',
+        eligibleCampus: '', eligibleCampuses: fields.eligibleCampuses, eligibleYear: fields.eligibleYear,
     };
     const issue = publish ? publicationIssue(next) : undefined;
     if (issue) {
@@ -162,8 +178,9 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
   }
 
   return (
-    <form onSubmit={save}>
+    <form className="job-editor" onSubmit={save}>
       <fieldset disabled={saving}>
+        <section className="job-editor-section">
         <h2>Job source</h2>
         <label>Employer application URL
           <input type="url" value={fields.destinationUrl} maxLength={limits.destinationUrl} required
@@ -177,6 +194,8 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
         <button type="button" className="text-button" disabled={!fields.sourceText.trim()} onClick={fillFields}>
           Fill fields from advertisement
         </button>
+        </section>
+        <section className="job-editor-section">
         <h2>Student-facing details</h2>
         <div className="draft-fields">
           <label>Company<input value={fields.company} maxLength={limits.company}
@@ -187,28 +206,47 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
             <option value="">Unspecified</option>
             {jobTypes.map((type) => <option key={type}>{type}</option>)}
           </select></label>
-          <label>Location<input value={fields.location} maxLength={limits.location}
-            onChange={(event) => change('location', event.target.value)} /></label>
+          <label>Location<input list="job-city-options" placeholder="Search or enter a city" value={fields.location}
+            maxLength={limits.location} onChange={(event) => change('location', event.target.value)} />
+            <datalist id="job-city-options">{cities.map(city => <option key={city} value={city} />)}</datalist>
+          </label>
           <label>Application deadline<input type="date" value={fields.deadline}
             onChange={(event) => change('deadline', event.target.value)} /></label>
-          <label>Eligible campus<select value={fields.eligibleCampus}
-            onChange={(event) => change('eligibleCampus', event.target.value)}>
-            <option value="">All campuses</option>
-            {campuses.map((campus) => <option key={campus}>{campus}</option>)}
-          </select></label>
-          <label>Eligible graduation year<input type="number" min="2000" max="2100" step="1"
-            placeholder="All graduation years" value={fields.eligibleYear}
-            onChange={(event) => change('eligibleYear', event.target.value)} /></label>
         </div>
         <label>Student-facing summary
           <textarea value={fields.summary} maxLength={4000} rows={4}
             onChange={(event) => change('summary', event.target.value)} />
         </label>
+        </section>
+        <section className="job-editor-section" aria-labelledby="job-eligibility-form">
+          <h2 id="job-eligibility-form">Eligibility</h2>
+          <div className="job-campus-options" role="group" aria-label="Eligible campuses">
+            <button className="secondary" type="button" aria-pressed={!fields.eligibleCampuses.length}
+              onClick={() => change('eligibleCampuses', [])}>All campuses</button>
+            {campuses.map(campus => <label key={campus}><input type="checkbox" checked={fields.eligibleCampuses.includes(campus)}
+              onChange={event => change('eligibleCampuses', event.target.checked
+                ? [...fields.eligibleCampuses, campus] : fields.eligibleCampuses.filter(value => value !== campus))} /> {campus}</label>)}
+          </div>
+          <label>Eligible graduation year<select value={fields.eligibleYear}
+            onChange={event => change('eligibleYear', event.target.value)}>
+            <option value="">All graduation years</option>
+            {years.map(value => <option key={value}>{value}</option>)}
+          </select></label>
+        </section>
         <div className="account-actions">
+          <button className="secondary" type="button" aria-expanded={preview} aria-controls="job-student-preview"
+            onClick={() => setPreview(!preview)}>{preview ? 'Hide preview' : 'Preview job'}</button>
           <button className="primary" type="submit" value="publish">Save &amp; publish</button>
           <button className="secondary" type="submit" value="draft">Save draft</button>
           <button className="text-button" type="button" onClick={onCancel}>Cancel</button>
         </div>
+        {preview && <section id="job-student-preview" className="job-editor-preview" aria-label="Student job preview">
+          <h2>Student preview</h2>
+          <JobDetail job={{ token: '', company: fields.company || 'Company name', title: fields.title || 'Job title',
+            type: fields.jobType, location: fields.location, branches: [], description: fields.summary,
+            eligibleCampuses: fields.eligibleCampuses, batch: Number(fields.eligibleYear) || undefined,
+            deadlineAt: fields.deadline ? `${fields.deadline}T23:59:59.999+05:30` : undefined, publishedAt: '' }} />
+        </section>}
         {duplicate && <section className="duplicate-warning" aria-labelledby="duplicate-heading">
           <h3 id="duplicate-heading" role="status">This application link is already in use</h3>
           <p>Review the matching jobs before continuing. Employers sometimes share one form across multiple roles.</p>
@@ -350,10 +388,10 @@ function PublicationPanel({ identity, collegeId, draft, onBack }: {
 }
 
 export function JobDrafts({ identity, collegeId, uid, canViewInterest, startWithDraft = false }: {
-  identity: Identity; collegeId: string; uid: string; canViewInterest: boolean;
+  identity: Identity; collegeId: string; uid: string; canViewInterest: boolean; startWithDraft?: boolean;
 }) {
   const [rows, setRows] = useState<QueryDocumentSnapshot[]>([]);
-  const [selection, setSelection] = useState<Draft | null>(startWithDraft ? null : undefined);
+  const [selection, setSelection] = useState<Draft | null | undefined>(startWithDraft ? null : undefined);
   const [sharing, setSharing] = useState<Draft>();
   const [interestJob, setInterestJob] = useState<Draft>();
   const [editorKey, setEditorKey] = useState(0);
