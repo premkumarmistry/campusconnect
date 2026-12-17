@@ -44,6 +44,7 @@ service cloud.firestore {
         && data.collegeId == pending.collegeId
         && data.email == pending.email
         && pending.get('emailVerified', true) == true
+        && !exists(/databases/$(database)/documents/colleges/$(data.collegeId)/registrationDecisions/$(uid))
         && !existsAfter(requestEntry(uid));
     }
 
@@ -77,7 +78,8 @@ service cloud.firestore {
       let profile = /databases/$(database)/documents/students/$(uid);
       return completeProfile(get(profile).data)
         && exists(/databases/$(database)/documents/students/$(uid)/attachments/photo)
-        && exists(/databases/$(database)/documents/students/$(uid)/attachments/resume);
+        && (exists(/databases/$(database)/documents/students/$(uid)/attachments/resume)
+          || exists(/databases/$(database)/documents/students/$(uid)/careerStatus/resume));
     }
 
     function jobStaff(collegeId) {
@@ -120,7 +122,7 @@ service cloud.firestore {
         && validText(request.resource.data.name, 60)
         && request.resource.data.permissions is list && request.resource.data.permissions.size() <= 3
         && request.resource.data.permissions.size() == request.resource.data.permissions.toSet().size()
-        && request.resource.data.permissions.hasOnly(['jobs', 'reports', 'students']);
+        && request.resource.data.permissions.hasOnly(['jobs', 'reports', 'students', 'resumes']);
     }
 
     function assignedRole(collegeId, roleId) {
@@ -307,6 +309,10 @@ service cloud.firestore {
       allow get: if approvedStudent(uid) || (request.auth != null && canReadStudentProfile(uid));
       allow create, update: if approvedStudent(uid) && validProfile(request.resource.data);
 
+      match /careerStatus/{kind} {
+        allow get: if kind == 'resume' && approvedStudent(uid);
+      }
+
       match /attachments/{kind} {
         allow get: if kind in ['photo', 'resume']
           && (approvedStudent(uid) || (request.auth != null && canReadStudentProfile(uid)));
@@ -319,6 +325,29 @@ service cloud.firestore {
               && request.resource.data.contentType == 'application/pdf'));
         allow delete: if kind in ['photo', 'resume'] && approvedStudent(uid);
       }
+    }
+
+    match /colleges/{collegeId}/registrationDecisions/{uid} {
+      allow get: if ownsAccount(uid);
+    }
+
+    match /colleges/{collegeId}/accessAssignments/{uid} {
+      allow get: if ownsAccount(uid) && get(rosterEntry(uid)).data.collegeId == collegeId
+        && get(rosterEntry(uid)).data.active == true;
+    }
+
+    match /colleges/{collegeId}/studentRoster/{email} {
+      allow get: if request.auth != null && staffPermission(collegeId, 'students');
+      allow list: if request.auth != null && request.query.limit <= 50 && staffPermission(collegeId, 'students');
+      allow create, update: if request.auth != null && staffPermission(collegeId, 'students')
+        && request.resource.data.keys().hasOnly(['email', 'name', 'branch', 'branchKey', 'batch', 'updatedAt', 'updatedBy'])
+        && validText(email, 254) && email.matches('^[^@/\\s]+@[^@/\\s]+[.][^@/\\s]+$')
+        && email == email.lower() && request.resource.data.email == email
+        && request.resource.data.name is string && request.resource.data.name.size() <= 100
+        && validText(request.resource.data.branch, 80)
+        && request.resource.data.branchKey == request.resource.data.branch.lower()
+        && request.resource.data.batch is int && request.resource.data.batch >= 2000 && request.resource.data.batch <= 2100
+        && request.resource.data.updatedAt == request.time && request.resource.data.updatedBy == request.auth.uid;
     }
 
     match /colleges/{collegeId}/jobDrafts/{draftId} {

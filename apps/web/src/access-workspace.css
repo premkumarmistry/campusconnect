@@ -1,0 +1,19 @@
+.access-workspace, .access-panel { display: grid; gap: 1rem; min-width: 0; }
+.access-panel { padding: clamp(1rem, 2vw, 1.7rem); }
+.access-panel :is(h2,h3,p,dl) { margin: 0; }
+.access-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .8rem; }
+.access-panel label { display: grid; gap: .25rem; }
+.access-grid dd { margin: .2rem 0; font-size: 1.3rem; font-weight: 700; }
+.access-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.access-actions button[aria-pressed=true] { box-shadow: inset 0 -3px #cb4435; }
+.access-panel form > .access-actions { margin-top: .8rem; }
+.access-panel fieldset, .access-permission { min-width: 0; border: 1px solid color-mix(in srgb,currentColor 20%,transparent); border-radius: .65rem; padding: .8rem; }
+.access-panel .access-check { display: flex; align-items: center; gap: .5rem; }
+.access-workspace input[type=checkbox] { width: 1.15rem; height: 1.15rem; min-width: 0; flex: none; }
+.access-scroll { overflow: auto; max-width: 100%; }
+.access-scroll table { width: 100%; border-collapse: collapse; text-align: left; }
+.access-scroll :is(th,td) { padding: .65rem; border-bottom: 1px solid color-mix(in srgb,currentColor 18%,transparent); }
+.access-scroll td strong + span { display: block; }
+.access-permission summary { font-weight: 700; cursor: pointer; }
+.access-permission .access-actions { margin: .6rem 0; }
+.access-detail { position: fixed; z-index: 80; top: 0; bottom: 0; right: 0; width: min(100%,48rem); overflow: auto; align-content: start; box-shadow: 0 0 0 100vmax rgb(14 26 42 / 42%); background: Canvas; color: CanvasText; }

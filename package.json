@@ -12,9 +12,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "csv-parse": "^7.0.3",
     "firebase": "13.5.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "read-excel-file": "^9.3.29"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

@@ -25,7 +25,7 @@ function App() {
       if (!(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute('download')) return;
       const url = new URL(link.href);
       if (url.origin !== window.location.origin || url.hash ||
-        !/^\/(?:account|overview|opportunities\/?|saved\/?|tnp(?:\/overview|\/reports|\/users(?:\/(?:students|staff|roles))?|\/jobs(?:\/new)?)?|j\/[A-Za-z0-9_-]+\/?)?$/.test(url.pathname)) return;
+        !/^\/(?:account|career-profile|overview|opportunities\/?|saved\/?|tnp(?:\/overview|\/reports|\/resume-bank|\/users(?:\/(?:students|staff|roles|access))?|\/jobs(?:\/new)?)?|j\/[A-Za-z0-9_-]+\/?)?$/.test(url.pathname)) return;
       event.preventDefault();
       if (url.href === window.location.href) return;
       window.history.pushState(null, '', url);

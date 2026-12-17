@@ -1,0 +1,29 @@
+.career-bank { display: grid; gap: 1rem; }
+.career-bank .page-header { margin-bottom: 0; }
+.career-tabs, .career-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.career-tabs { border-bottom: 1px solid currentColor; padding-bottom: .6rem; }
+.career-tabs [aria-pressed=true] { border-color: #d44736; box-shadow: inset 0 -3px #d44736; font-weight: 700; }
+.career-panel { padding: clamp(1rem, 3vw, 1.75rem); display: grid; gap: .9rem; min-width: 0; }
+.career-panel h2, .career-panel h3, .career-panel p, .career-panel dl { margin: 0; }
+.career-panel fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.career-panel legend { font-weight: 700; margin-bottom: .75rem; }
+.career-grid, .career-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem 1rem; }
+.career-facts dt { opacity: .8; font-size: .88rem; }
+.career-facts dd { margin: .2rem 0 0; overflow-wrap: anywhere; font-weight: 650; }
+.career-panel label { display: grid; gap: .3rem; align-content: start; }
+.career-editor { display: grid; gap: .9rem; }
+.career-editor > button { justify-self: start; }
+.career-panel .career-entry { padding: .85rem; margin-top: .45rem; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: .6rem; }
+.career-entry .career-actions, .career-panel fieldset > .career-actions { margin-top: .75rem; }
+.career-chip { display: inline-block; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 2rem; padding: .25rem .65rem; margin: .35rem .35rem 0 0; }
+.career-panel .career-check { display: flex; flex-direction: row; align-items: baseline; }
+.career-bank input[type=checkbox] { width: auto; min-width: auto; }
+.career-table { overflow: auto; }
+.career-table table { border-collapse: collapse; width: 100%; }
+.career-table th, .career-table td { text-align: left; padding: .75rem; border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
+.career-table td:last-child { min-width: 9.5rem; }
+.career-chart label { grid-template-columns: minmax(8rem, 1fr) 2fr; margin: .5rem 0; }
+.career-chart meter, .career-panel progress { width: 100%; }
+.career-preview { position: fixed; z-index: 100; inset: 4vh 0; width: min(92vw, 62rem); margin: auto; padding: 1rem; border: 1px solid #587897; border-radius: .75rem; background: Canvas; color: CanvasText;  }
+.career-preview iframe { width: 100%; height: 72vh; margin-top: .8rem; border: 0; }
+.career-preview::backdrop { background: rgb(10 24 41 / 65%); }

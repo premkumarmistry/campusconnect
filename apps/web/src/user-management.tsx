@@ -7,6 +7,7 @@ import { createStaffLogin, type Identity } from './firebase';
 import { EmptyState, Notice, PageHeader } from './ui';
 
 export const permissions = {
+  resumes: 'Resume Bank',
   jobs: 'Create, publish and manage jobs',
   reports: 'View interest reports, student profiles and export CSV',
   students: 'Review and approve student registrations',

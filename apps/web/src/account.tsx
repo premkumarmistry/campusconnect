@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { FirebaseError } from 'firebase/app';
 import {
   createUserWithEmailAndPassword, onIdTokenChanged, reload, sendEmailVerification, sendPasswordResetEmail,
@@ -20,6 +20,10 @@ const profileFields = [
   { key: 'branch', label: 'Branch', limit: 80 },
 ] as const;
 
+const AccessWorkspace = lazy(async () => ({ default: (await import('./access-workspace')).AccessWorkspace }));
+const CareerProfile = lazy(async () => ({ default: (await import('./career-bank')).CareerProfile }));
+const ResumeBank = lazy(async () => ({ default: (await import('./career-bank')).ResumeBank }));
+
 const programSemesters = { BTech: 8, MTech: 4, BBA: 6, MBA: 4, BDesign: 6, MDesign: 8 } as const;
 type Program = keyof typeof programSemesters;
 
@@ -35,9 +39,9 @@ type Profile = ProfileFields & { program: string; batch: number; semester?: numb
   eligibilityNumber?: string; campus?: string; contactNumber?: string };
 type Access =
   | { kind: 'loading' }
-  | { kind: 'denied' }
+  | { kind: 'denied'; reason?: string }
   | { kind: 'error'; message: string }
-  | { kind: 'staff'; role: 'coordinator' | 'admin' | 'staff'; collegeId: string; permissions: Permission[] }
+  | { kind: 'staff'; role: 'coordinator' | 'admin' | 'staff'; collegeId: string; permissions: Permission[]; managedAccess?: boolean }
   | { kind: 'student'; profile: Profile | null; collegeId: string; files: Record<AttachmentKind, boolean>; photo?: Blob };
 
 const emptyFields: ProfileFields = { name: '', branch: '' };
@@ -93,18 +97,26 @@ async function readAccess(identity: Identity, user: User): Promise<Access> {
       if (!member) throw error;
     }
   }
+  if (!member && import.meta.env.VITE_USER_ACCESS_ENABLED !== 'false') {
+    const decision = await getDoc(doc(db, 'colleges', 'rtmssu', 'registrationDecisions', user.uid)).catch(() => undefined);
+    if (decision?.get('status') === 'Rejected') return { kind: 'denied', reason: String(decision.get('reason') || '') };
+  }
   if (!member || member.active !== true || member.email !== user.email
     || typeof member.collegeId !== 'string' || !member.collegeId) {
     return { kind: 'denied' };
   }
-  if (member.role === 'coordinator' || member.role === 'admin') {
-    return { kind: 'staff', role: member.role, collegeId: member.collegeId,
-      permissions: member.role === 'admin' ? ['jobs', 'reports', 'students'] : ['jobs'] };
+  if (member.role === 'admin') {
+    return { kind: 'staff', role: 'admin', collegeId: member.collegeId, permissions: ['jobs', 'reports', 'students'], managedAccess: true };
   }
-  if (member.role === 'staff' && typeof member.roleId === 'string') {
-    const role = await getDoc(doc(identity.db, 'colleges', member.collegeId, 'staffRoles', member.roleId));
-    return role.exists() ? { kind: 'staff', role: 'staff', collegeId: member.collegeId,
-      permissions: readPermissions(role.get('permissions')) } : { kind: 'denied' };
+  if (member.role === 'coordinator' || (member.role === 'staff' && typeof member.roleId === 'string')) {
+    const [legacy, managed] = await Promise.all([
+      member.role === 'staff' ? getDoc(doc(identity.db, 'colleges', member.collegeId, 'staffRoles', member.roleId)) : Promise.resolve(undefined),
+      getDoc(doc(identity.db, 'colleges', member.collegeId, 'accessAssignments', user.uid)).catch(() => undefined),
+    ]);
+    if (member.role === 'staff' && !legacy?.exists() && !managed?.exists()) return { kind: 'denied' };
+    return { kind: 'staff', role: member.role, collegeId: member.collegeId,
+      permissions: member.role === 'coordinator' ? ['jobs'] : readPermissions(legacy?.get('permissions')),
+      managedAccess: managed?.exists() };
   }
   if (member.role !== 'student') return { kind: 'denied' };
   const [record, photo, resume] = await Promise.all([
@@ -112,10 +124,12 @@ async function readAccess(identity: Identity, user: User): Promise<Access> {
     getDoc(doc(db, 'students', user.uid, 'attachments', 'photo')),
     getDoc(doc(db, 'students', user.uid, 'attachments', 'resume')),
   ]);
+  const careerResume = import.meta.env.VITE_RESUME_BANK_ENABLED === 'true' && !resume.exists()
+    ? (await getDoc(doc(db, 'students', user.uid, 'careerStatus', 'resume'))).exists() : false;
   const data = record.data();
   const profile = data ? { ...data, program: typeof data.program === 'string' ? data.program : '' } as Profile : null;
   return { kind: 'student', profile, collegeId: member.collegeId,
-    files: { photo: photo.exists(), resume: resume.exists() }, photo: attachmentBlob(photo.data() ?? {}, 'photo') };
+    files: { photo: photo.exists(), resume: resume.exists() || careerResume }, photo: attachmentBlob(photo.data() ?? {}, 'photo') };
 }
 
 function Credentials({ identity, sharedJob }: { identity: Identity; sharedJob: boolean }) {
@@ -518,7 +532,7 @@ export function AccountGate({ identity, path, renderStudent }: {
       <section className="panel detail account">
         <PageHeader title={access.kind === 'denied' ? 'Roster approval required' : 'Access check unavailable'}
           description={access.kind === 'denied'
-            ? 'Your Training and Placement cell can review your account in the student roster.'
+            ? access.reason ? `Registration was rejected. ${access.reason}` : 'Your Training and Placement cell can review your account in the student roster.'
             : access.message} />
         <button className="secondary" onClick={() => {
           setAccess({ kind: 'loading' });
@@ -531,12 +545,16 @@ export function AccountGate({ identity, path, renderStudent }: {
     const canJobs = access.permissions.includes('jobs');
     const canReport = access.permissions.includes('reports');
     const canStudents = access.permissions.includes('students');
+    const canResumes = import.meta.env.VITE_RESUME_BANK_ENABLED === 'true' && (admin || access.permissions.includes('resumes'));
+    const resumeBank = path === '/tnp/resume-bank' && canResumes;
     const overview = path === '/tnp/overview';
     const creating = path === '/tnp/jobs/new';
     const users = path === '/tnp/users' || path.startsWith('/tnp/users/');
     const reports = path === '/tnp/reports';
-    const showJobs = canJobs && (path === '/tnp/jobs' || creating || (!users && !overview && !reports && !admin));
+    const accessWorkspace = access.managedAccess && (path === '/tnp/users/access' || path === '/tnp/users' || (!admin && !canJobs && !canReport && !canStudents));
+    const showJobs = canJobs && (path === '/tnp/jobs' || creating || (!users && !overview && !reports && !resumeBank && !admin));
     const management: NavigationItem[] = [
+      ...(access.managedAccess ? [{ href: '/tnp/users/access', label: 'Access workspace', active: accessWorkspace }] : []),
       ...(canStudents ? [{ href: '/tnp/users/students', label: 'Student management', active: path === '/tnp/users/students' }] : []),
       ...(admin ? [
         { href: '/tnp/users/staff', label: 'Staff management', active: path === '/tnp/users/staff' },
@@ -548,12 +566,16 @@ export function AccountGate({ identity, path, renderStudent }: {
       ...(canJobs || canReport ? [{ href: '/tnp/overview', label: 'Overview', active: overview, icon: '⌂' }] : []),
       ...(canJobs ? [{ href: '/tnp/jobs', label: 'Job drafts', active: showJobs, icon: '▤' }] : []),
       ...(canReport ? [{ href: '/tnp/reports', label: 'Interest reports', active: reports, icon: '▥' }] : []),
-      ...(management.length ? [{ href: '/tnp/users', label: 'User Management', active: users || path === '/tnp' || !showJobs && !overview && !reports,
+      ...(canResumes ? [{ href: '/tnp/resume-bank', label: 'Resume Bank', active: resumeBank, icon: '?' }] : []),
+      ...(management.length ? [{ href: '/tnp/users', label: 'User & Access Management', active: users || path === '/tnp' || !showJobs && !overview && !reports && !resumeBank,
         icon: '▣', children: [{ href: '/tnp/users', label: 'Overview', active: path === '/tnp/users' || path === '/tnp' }, ...management] }] : []),
     ];
     content = (
       <section className="account workspace-content">
-        {overview && (canJobs || canReport) ? <LiveOverview key={access.collegeId} identity={identity} collegeId={access.collegeId}
+        {accessWorkspace ? <AccessWorkspace identity={identity} />
+          : resumeBank || (canResumes && !canJobs && !canReport && !management.length) ?
+          <ResumeBank identity={identity} collegeId={access.collegeId} uid={session.user.uid} />
+          : overview && (canJobs || canReport) ? <LiveOverview key={access.collegeId} identity={identity} collegeId={access.collegeId}
           canReport={canReport} canCreate={canJobs} /> : showJobs
           ? <JobDrafts key={creating ? 'create' : 'jobs'} identity={identity} collegeId={access.collegeId} uid={session.user.uid}
               canViewInterest={canReport} startWithDraft={creating} />
@@ -561,7 +583,7 @@ export function AccountGate({ identity, path, renderStudent }: {
           : path === '/tnp/users/students' && canStudents ? <StudentRoster identity={identity} collegeId={access.collegeId} />
           : admin && (path === '/tnp/users/staff' || path === '/tnp/users/roles')
             ? <UserManagement key={path} identity={identity} collegeId={access.collegeId} rolesOnly={path.endsWith('/roles')} />
-          : management.length ? <section><PageHeader title="User Management" description="Manage access to your college workspace." />
+          : management.length ? <section><PageHeader title="User & Access Management" description="Manage access to your college workspace." />
               <div className="management-links">{management.map(item => <a className="panel" key={item.href} href={item.href}>{item.label} →</a>)}</div>
             </section>
           : canReport ? <PublishedInterestDirectory identity={identity} collegeId={access.collegeId} />
@@ -570,6 +592,7 @@ export function AccountGate({ identity, path, renderStudent }: {
     );
   } else if (access.kind === 'student') {
     const ready = profileDetailsComplete(access.profile) && access.files.photo && access.files.resume;
+    const careerEnabled = import.meta.env.VITE_RESUME_BANK_ENABLED === 'true';
     if (ready) {
       section = 'Student portal';
       navigation = [
@@ -577,16 +600,20 @@ export function AccountGate({ identity, path, renderStudent }: {
         { href: '/', label: 'Explore', icon: '⌕', active: path === '/' || path.startsWith('/j/') },
         { href: '/opportunities', label: 'Applied Jobs', icon: '▤', active: /^\/opportunities\/?$/.test(path) },
         { href: '/saved', label: 'Saved Jobs', icon: '☆', active: /^\/saved\/?$/.test(path) },
+        ...(careerEnabled ? [{ href: '/career-profile', label: 'Career profile', icon: '?', active: path === '/career-profile' }] : []),
         { href: '/account', label: 'Profile', icon: '♙', active: path === '/account' },
       ];
     }
-    content = path === '/account' || !ready
-      ? <ProfileForm key={session.user.uid} identity={identity} user={session.user}
+    content = path === '/career-profile' && careerEnabled
+      ? <CareerProfile key={session.user.uid} identity={identity} onResumeChange={(resume) => setAccess((current) => current.kind === 'student'
+        ? { ...current, files: { ...current.files, resume } } : current)} />
+      : path === '/account' || !ready
+      ? <>{careerEnabled && !ready && <p><a href="/career-profile">Open Career Profile to upload a resume</a></p>}<ProfileForm key={session.user.uid} identity={identity} user={session.user}
           profile={access.profile} files={access.files} photo={access.photo}
           onSave={(profile) => setAccess((current) => current.kind === 'student' ? { ...current, profile } : current)}
           onAttachmentChange={(kind, uploaded, file) => setAccess((current) => current.kind === 'student'
             ? { ...current, files: { ...current.files, [kind]: uploaded },
-                photo: kind === 'photo' ? file : current.photo } : current)} />
+                photo: kind === 'photo' ? file : current.photo } : current)} /></>
       : path === '/tnp' || path.startsWith('/tnp/')
         ? <section className="panel detail"><h1>Staff access required</h1><p><a href="/">Return to Explore</a></p></section>
         : renderStudent(access.collegeId, access.profile!);
@@ -599,7 +626,7 @@ export function AccountGate({ identity, path, renderStudent }: {
       void signOut(identity.auth).catch(() => setSignOutError(true));
     }}>
       {signOutError && <Notice error>Sign-out failed. Try again.</Notice>}
-      {content}
+      <Suspense fallback={<p role="status">Loading workspace?</p>}>{content}</Suspense>
     </PortalFrame>
   );
 }
