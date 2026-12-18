@@ -1,0 +1,22 @@
+{
+  "campuses": [
+    {"id":"PUNE","name":"Pune","centre":"Pimple Gurav","label":"Pune – Pimple Gurav","active":true,"aliases":["Pune","Pimple Gurav","Pune Pimple Gurav"]},
+    {"id":"KHARGHAR","name":"Navi Mumbai","centre":"Kharghar","label":"Navi Mumbai – Kharghar","active":true,"aliases":["Kharghar","Navi Mumbai Kharghar"]},
+    {"id":"THANE","name":"Thane","centre":"","label":"Thane","active":true,"aliases":[]},
+    {"id":"NAGPUR","name":"Nagpur","centre":"","label":"Nagpur","active":true,"aliases":[]},
+    {"id":"ELPHINSTONE","name":"Mumbai","centre":"Elphinstone","label":"Mumbai – Elphinstone","active":true,"aliases":["Elphinstone","Mumbai Elphinstone"]},
+    {"id":"PUNE_AUNDH","name":"Pune","centre":"Aundh","label":"Pune – Aundh","active":false,"aliases":["Pune Aundh","Aundh"]},
+    {"id":"PUNE_NIBM","name":"Pune","centre":"NIBM","label":"Pune – NIBM","active":false,"aliases":["Pune NIBM","NIBM"]}
+  ],
+  "schools": [],
+  "programmes": [
+    {"id":"BTech","label":"BTech","active":true,"semesters":8,"aliases":[]},
+    {"id":"MTech","label":"MTech","active":true,"semesters":4,"aliases":[]},
+    {"id":"BBA","label":"BBA","active":true,"semesters":6,"aliases":[]},
+    {"id":"MBA","label":"MBA","active":true,"semesters":4,"aliases":[]},
+    {"id":"BDesign","label":"BDesign","active":true,"semesters":6,"aliases":[]},
+    {"id":"MDesign","label":"MDesign","active":true,"semesters":8,"aliases":[]}
+  ],
+  "branches": [],
+  "mappings": []
+}

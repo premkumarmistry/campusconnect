@@ -1,16 +1,22 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { getFunctions, httpsCallable } from 'firebase/functions';
+import { careerCall as call, encodePdf } from './resume-client';
+import { ResumeReview } from './resume-review';
+import { ResumeTemplates } from './resume-templates';
+import './ojt.css';
+import { academicOptions, activeAcademic, academicYears, campusLabel, findAcademic, useAcademicMaster } from './academic-master';
 import type { Identity } from './firebase';
-import { Notice, PageHeader } from './ui';
+import { BrandLoading, Notice, PageHeader } from './ui';
 import './career-bank.css';
 
 type Fields = Record<string, string>;
 type Version = { id: string; title: string; size: number; version: number; modified: number };
-type Career = Record<string, unknown> & { consent?: boolean; versions?: Version[]; history?: number[] };
-type Student = {
+type Career = Record<string, unknown> & { consent?: boolean; versions?: Version[]; history?: number[];
+  latestReview?: { version: string; id: string; outcome: string; reviewerName: string; date: number; count: number; summary: string } };
+export type CareerStudent = {
   id: string; base: Record<string, string | number>; career: Career; primary?: Version; versions: Version[];
   legacy: boolean; completion: number; notes?: string; placement?: string; updated?: number;
   verifiedFields?: string[];
+  resumeReview?: { status: string; reviewer: string };
   requests?: { message: string; date: number }[];
 };
 type FileResult = { content: string; filename: string; success?: number; skipped?: number };
@@ -35,22 +41,6 @@ const date = (value?: number) => value ? new Date(value).toLocaleDateString('en-
 const values = (career: Career, key: string) => (career[key] as Fields[] | undefined) ?? [];
 const errorText = (error: unknown) => error instanceof Error && error.message !== 'internal'
   ? error.message : 'The Resume Bank could not complete this request. Try again or contact TNP.';
-
-async function call<T>(identity: Identity, action: string, data = {}) {
-  const functions = getFunctions(identity.auth.app, import.meta.env.VITE_CAREER_FUNCTION_REGION || 'us-central1');
-  return (await httpsCallable<object, T>(functions, 'careerBank', { timeout: 125000 })({ ...data, action })).data;
-}
-
-async function encodePdf(file: File | FormDataEntryValue | null) {
-  if (!(file instanceof File) || !/\.pdf$/i.test(file.name) || file.size > 5 * 1024 * 1024 ||
-    !(await file.slice(0, 8).text()).startsWith('%PDF-')) throw new Error('Choose a PDF no larger than 5 MB.');
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const chunks: string[] = [];
-  for (let offset = 0; offset < bytes.length; offset += 16384) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 16384)));
-  }
-  return { filename: file.name, content: btoa(chunks.join('')) };
-}
 
 function openFile(file: FileResult, mime: string) {
   const binary = atob(file.content);
@@ -84,11 +74,13 @@ function FilePreview({ file, close }: { file: FileResult; close: () => void }) {
   </dialog>;
 }
 
-function Summary({ row }: { row: Student }) {
+function Summary({ row }: { row: CareerStudent }) {
+  const { master } = useAcademicMaster();
   const { base, career } = row;
   return <section className="panel career-panel">
     <h2>{base.name || base.email}</h2>
-    <p>{[base.program, base.branch, base.campus].filter(Boolean).join(' · ')}</p>
+    <p>{[base.program, findAcademic(master.branches, String(base.branch || ''))?.label || base.branch,
+      base.campus && campusLabel(String(base.campus), master)].filter(Boolean).join(' · ')}</p>
     <dl className="career-facts">{Object.entries({
       Email: base.email, Contact: base.contactNumber, Enrollment: base.eligibilityNumber,
       'Academic year': typeof base.semester === 'number' ? Math.ceil(base.semester / 2) : undefined,
@@ -110,7 +102,7 @@ function Summary({ row }: { row: Student }) {
 }
 
 function useOperation() {
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [message, setMessage] = useState('');
   const [failed, setFailed] = useState(false);
   async function run(work: () => Promise<void>) {
@@ -121,16 +113,18 @@ function useOperation() {
   return { busy, run, setMessage, feedback: message && <Notice error={failed}>{message}</Notice> };
 }
 
-export function CareerProfile({ identity, onResumeChange }: { identity: Identity; onResumeChange: (available: boolean) => void }) {
-  const [row, setRow] = useState<Student>();
+export function CareerProfile({ identity, onResumeChange, embedded = false, onEditProfile, onRecord, requestedSection }: { identity: Identity; onResumeChange: (available: boolean) => void; embedded?: boolean; onEditProfile?: () => void; onRecord?: (row: CareerStudent) => void; requestedSection?: { tab: string } }) {
+  const [row, setRow] = useState<CareerStudent>();
   const [draft, setDraft] = useState<Career>({});
   const [tab, setTab] = useState('Overview');
+  useEffect(() => { if (requestedSection) setTab(requestedSection.tab); }, [requestedSection]);
+  useEffect(() => { if (row) onRecord?.(row); }, [row, onRecord]);
   const [preview, setPreview] = useState<FileResult>();
   const operation = useOperation();
   const { busy, run, feedback, setMessage } = operation;
   const [ready, setReady] = useState(false);
   const load = async () => {
-    const result = await call<Student>(identity, 'self');
+    const result = await call<CareerStudent>(identity, 'self');
     setRow(result); setDraft(result.career); setReady(true);
   };
   useEffect(() => { void run(load); }, [identity]);
@@ -145,9 +139,9 @@ export function CareerProfile({ identity, onResumeChange }: { identity: Identity
     const data = new FormData(form);
     const file = data.get('file');
     void run(async () => {
-      await call(identity, 'upload', { title: data.get('title'), replace: data.get('replace'), ...await encodePdf(file) });
+      await call(identity, 'upload', { title: data.get('title'), replace: data.get('replace'), shareForReview: true, ...await encodePdf(file) });
       form.reset();
-      const result = await call<Student>(identity, 'self');
+      const result = await call<CareerStudent>(identity, 'self');
       setRow(result);
       onResumeChange(true);
       setMessage('Resume uploaded.');
@@ -159,7 +153,7 @@ export function CareerProfile({ identity, onResumeChange }: { identity: Identity
   });
   const updateVersion = (action: string, id: string) => void run(async () => {
     await call(identity, action, { id });
-    const updated = await call<Student>(identity, 'self');
+    const updated = await call<CareerStudent>(identity, 'self');
     setRow(updated); onResumeChange(Boolean(updated.primary || updated.legacy));
     setMessage(action === 'primary' ? 'Primary resume updated.' : 'Resume version deleted.');
   });
@@ -188,14 +182,19 @@ export function CareerProfile({ identity, onResumeChange }: { identity: Identity
       <button className="secondary" type="button" disabled={entries.length >= 30} onClick={() => change([...entries, {}])}>Add entry</button>
     </div>;
   };
-  return <div className="career-bank">
-    <PageHeader title="Career profile" description="Manage the profile and resumes you share with Training and Placement." />
+  return <div className={embedded ? "career-bank career-bank--embedded" : "career-bank"}>
+    {!embedded && <PageHeader title="Career profile" description="Manage the profile and resumes you share with Training and Placement." />}
     {feedback}
-    {!ready || !row ? <div className="panel career-panel" aria-live="polite">{busy ? 'Loading career profile…' :
+    {!ready || !row ? <div className="panel career-panel">{busy ? <BrandLoading busy label="Loading career profile" /> :
       <button onClick={() => void run(load)}>Retry loading profile</button>}</div> : <>
       <nav className="career-tabs" aria-label="Career profile sections">{['Overview', 'Academics', 'Resumes', 'Skills & links', 'Certifications', 'Projects & experience', 'Preferences'].map(item =>
         <button key={item} className="secondary" aria-pressed={tab === item} onClick={() => setTab(item)}>{item}</button>)}</nav>
       {tab === 'Overview' && <>
+        {row.career.latestReview && <Notice action={<a className="secondary" href={`/my-resume?version=${row.career.latestReview.version}&review=${row.career.latestReview.id}`}>Open published review</a>}>
+          {row.career.latestReview.outcome === 'Revision Required' ? 'Your resume requires corrections.'
+            : row.career.latestReview.outcome === 'Approved' ? 'Your resume was approved by the Training & Placement Cell.'
+              : 'Your resume was reviewed by the Training & Placement Cell.'}
+        </Notice>}
         <div className="panel career-panel"><h2>Profile completion · {row.completion}%</h2>
           <progress aria-label="Career profile completion" value={row.completion} max={100} />
           <ul>{!row.primary && !row.legacy && <li>Upload your latest resume.</li>}
@@ -203,7 +202,7 @@ export function CareerProfile({ identity, onResumeChange }: { identity: Identity
             {['cgpa', 'backlogs', 'grade10', 'grade12'].some(key => row.career[key] == null) && <li>Complete your academic details.</li>}
             {!values(row.career, 'links').length && <li>Add a professional link.</li>}
             {(!row.career.roles || !row.career.locations) && <li>Add roles and locations in Preferences.</li>}</ul>
-          <a href="/account">Edit your personal information and photo</a>
+          {onEditProfile && <button type="button" className="secondary" onClick={onEditProfile}>Edit student details</button>}
         </div>
         {Boolean(row.requests?.length) && <section className="panel career-panel"><h2>TNP update requests</h2>
           {row.requests?.map((item, index) => <p key={index}>{date(item.date)} · {item.message}</p>)}</section>}
@@ -211,6 +210,7 @@ export function CareerProfile({ identity, onResumeChange }: { identity: Identity
       </>}
       {tab === 'Resumes' ? <section className="panel career-panel">
         <h2>Resume versions</h2>
+        <a className="secondary" href="/my-resume">Open My Resume and feedback</a>
         {!row.versions.length && !row.legacy && <p>Upload your first resume below.</p>}
         {row.legacy && <div className="career-entry"><strong>Existing profile resume</strong><div className="career-actions">
           <button className="secondary" disabled={busy} onClick={() => file('legacy')}>Preview</button>
@@ -231,7 +231,8 @@ export function CareerProfile({ identity, onResumeChange }: { identity: Identity
             <label>Version<select name="replace"><option value="">Add a new version</option>
               {row.versions.map(item => <option key={item.id} value={item.id}>Replace {item.title}</option>)}</select></label>
             <label>Resume file (up to 5 MB)<input type="file" name="file" accept=".pdf,application/pdf" required /></label>
-          </div><button disabled={busy}>Upload resume</button>
+          </div><p className="metadata">Uploading shares your resume and Career Profile with authorized TNP reviewers.</p>
+          <button disabled={busy}>Upload and share with TNP</button>
         </form>
       </section> : tab !== 'Overview' && <form className="panel career-panel" onSubmit={save}>
         <fieldset className="career-editor" disabled={busy}>
@@ -254,7 +255,7 @@ export function CareerProfile({ identity, onResumeChange }: { identity: Identity
                 input.value = '';
                 if (selected) void run(async () => {
                   await call(identity, 'certificate', { title: certificate.name, index, ...await encodePdf(selected) });
-                  const result = await call<Student>(identity, 'self');
+                  const result = await call<CareerStudent>(identity, 'self');
                   setRow(result);
                   setDraft(previous => ({ ...previous, certificates: values(previous, 'certificates').map((entry, i) =>
                     i === index && entry.name === certificate.name
@@ -279,19 +280,22 @@ export function CareerProfile({ identity, onResumeChange }: { identity: Identity
     {preview && <FilePreview file={preview} close={() => setPreview(undefined)} />}
   </div>;
 }
-const filters = {
-  search: 'Name, email or enrollment', department: 'Departments (comma separated)', degree: 'Degree',
-  graduation: 'Graduation year', academic: 'Academic year', minCgpa: 'Minimum CGPA', maxCgpa: 'Maximum CGPA',
-  backlogs: 'Active backlogs', skills: 'Technical skills (comma separated)', skillMode: 'Match skills',
-  certification: 'Certification', role: 'Preferred role', internship: 'Experience recorded', resume: 'Resume available',
-  completion: 'Minimum completion %', placement: 'Placement status', modified: 'Resume updated since',
+const modules = ['Directory', 'Review queue', 'Templates', 'Review history', 'Shortlists', 'Insights', 'Export history'];
+const moduleKey = (tab: string) => tab.toLowerCase().replaceAll(' ', '-');
+const bankLocation = () => {
+  const params = new URLSearchParams(location.search);
+  return { tab: modules.find(tab => moduleKey(tab) === params.get('module')) || 'Directory', student: params.get('student') || '',
+    version: params.get('version') || '', edit: params.get('edit') === '1', title: params.get('title') || 'Student resume' };
 };
-type DirectoryPage = { rows: Student[]; next: string | null; count: number; metrics: Metrics };
-type Metrics = { registered: number; shortlisted: number; shared: number; withResume: number; complete: number; recent: number; departments: Record<string, number>; skills: Record<string, number> };
+type DirectoryPage = { rows: CareerStudent[]; next: string | null; count: number; metrics: Metrics; master: Record<string, string[]>; scoped?: boolean };
+type Metrics = { registered: number; shortlisted: number; shared: number; withResume: number; complete: number; recent: number;
+  departments: Record<string, number>; skills: Record<string, number>; review: Record<string, number> };
 type Activity = { lists: List[]; history: { action: string; actor: string; date: number; success: number; skipped: number }[] };
 
-export function ResumeBank({ identity, collegeId, uid }: { identity: Identity; collegeId: string; uid: string }) {
-  const [tab, setTab] = useState('Directory');
+export function ResumeBank({ identity }: { identity: Identity; collegeId: string; uid: string }) {
+  const { master } = useAcademicMaster();
+  const [route, setRoute] = useState(bankLocation);
+  const { tab } = route;
   const [directory, setDirectory] = useState<DirectoryPage>();
   const [activity, setActivity] = useState<Activity>();
   const [draft, setDraft] = useState<Fields>({});
@@ -299,29 +303,47 @@ export function ResumeBank({ identity, collegeId, uid }: { identity: Identity; c
   const [picked, setPicked] = useState<string[]>([]);
   const [progress, setProgress] = useState('');
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
-  const [view, setView] = useState<Student>();
+  const [view, setView] = useState<CareerStudent>();
   const [notes, setNotes] = useState('');
   const [placement, setPlacement] = useState('Unspecified');
   const [preview, setPreview] = useState<FileResult>();
   const [list, setList] = useState<List>();
+  const directoryRequest = useRef(0);
   const { run, busy, feedback, setMessage } = useOperation();
-  const presetKey = `career-bank-presets:${collegeId}:${uid}`;
-  const [presets, setPresets] = useState<Record<string, Fields>>(() => {
-    try { return JSON.parse(localStorage.getItem(presetKey) || '{}'); } catch { return {}; }
-  });
   const load = async (filter = applied, cursor = cursors.at(-1)) => {
-    const result = await call<DirectoryPage>(identity, 'directory', { filter, cursor });
+    const request = ++directoryRequest.current;
+    const result = await call<DirectoryPage>(identity, 'directory', { filter: { ...filter,
+      ...(tab === 'Review queue' ? { queue: 'true' } : tab === 'Review history' ? { history: 'true' } : {}) }, cursor });
+    if (request !== directoryRequest.current) return false;
     setDirectory(result);
+    return true;
   };
   const loadActivity = async () => setActivity(await call<Activity>(identity, 'activity'));
-  useEffect(() => { void run(load); }, [identity]);
+  function navigateBank(nextTab: string, row?: CareerStudent, version?: string, edit = false) {
+    const url = new URL(location.href);
+    url.search = new URLSearchParams({ module: moduleKey(nextTab), ...(row && version ? { student: row.id, version, edit: edit ? '1' : '0' } : {}) }).toString();
+    if (url.href !== location.href) history.pushState(null, '', url);
+    setRoute({ ...bankLocation(), title: row ? String(row.base.name || row.base.email || 'Student resume') : 'Student resume' });
+  }
+  const setTab = (next: string) => navigateBank(next);
+  useEffect(() => {
+    const sync = () => { setRoute(bankLocation()); setView(undefined); };
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, []);
+  useEffect(() => {
+    if (route.version || tab === 'Templates') return;
+    if (['Shortlists', 'Export history'].includes(tab)) { void run(loadActivity); return; }
+    const timer = window.setTimeout(() => apply(draft), 350);
+    return () => window.clearTimeout(timer);
+  }, [identity, tab, route.version, draft]);
   const apply = (filter: Fields) => void run(async () => {
-    await load(filter, null); setApplied(filter); setCursors([null]); setPicked([]);
+    if (await load(filter, null)) { setApplied(filter); setCursors([null]); setPicked([]); }
   });
   const navigate = (next: (string | null)[]) => void run(async () => {
-    await load(applied, next.at(-1)); setCursors(next);
+    if (await load(applied, next.at(-1))) setCursors(next);
   });
-  const file = (row: Student, id: string, save = false) => void run(async () => {
+  const file = (row: CareerStudent, id: string, save = false) => void run(async () => {
     const result = await call<FileResult>(identity, 'file', { student: row.id, id });
     if (save) downloadFile(result); else setPreview(result);
   });
@@ -331,27 +353,42 @@ export function ResumeBank({ identity, collegeId, uid }: { identity: Identity; c
     setMessage(`Export ready. ${result.success} included · ${result.skipped} skipped.`);
   });
   const toggle = (id: string) => setPicked(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
-  function open(row: Student) { setView(row); setNotes(row.notes || ''); setPlacement(row.placement || 'Unspecified'); }
+  function open(row: CareerStudent) { if (tab !== 'Directory') setTab('Directory'); setView(row); setNotes(row.notes || ''); setPlacement(row.placement || 'Unspecified'); }
   const reviewed = directory?.metrics;
-  const filterFields = <div className="career-grid">{Object.entries(filters).map(([key, label]) => {
-    const choices = key === 'skillMode' ? ['AND', 'OR'] : ['resume', 'internship'].includes(key) ? ['Yes', 'No'] :
-      key === 'placement' ? ['Unspecified', 'Seeking', 'Interviewing', 'Placed'] : undefined;
-    return <label key={key}>{label}{choices
-      ? <select value={draft[key] || ''} onChange={event => setDraft({ ...draft, [key]: event.target.value })}>
-        <option value="">{key === 'skillMode' ? 'AND' : 'Any'}</option>{choices.map(choice => <option key={choice}>{choice}</option>)}</select>
-      : <input type={key === 'modified' ? 'date' : ['graduation', 'academic', 'minCgpa', 'maxCgpa', 'backlogs', 'completion'].includes(key) ? 'number' : 'search'}
-          step="any" min={0} value={draft[key] || ''} onChange={event => setDraft({ ...draft, [key]: event.target.value })} />}</label>;
-  })}</div>;
+  const filterFields = <div className="career-grid">
+    <label>Student name or enrollment<input type="search" value={draft.search || ''} onChange={event => setDraft({ ...draft, search: event.target.value })} /></label>
+    {Object.entries({ campus: 'Campus', branch: 'Branch or specialization', academic: 'Academic year',
+      ...(tab === 'Review queue' ? { reviewStatus: 'Review status' } : {}) }).map(([key, label]) => <label key={key}>{label}
+      <select value={draft[key] || ''} onChange={event => {
+        const next = event.target.value;
+        setDraft({ ...draft, [key]: next, ...(key === 'campus' && draft.branch &&
+          !academicOptions(master, 'branch', { campus: next }).some(row => row.id === draft.branch) ? { branch: '' } : {}) });
+      }}>
+        <option value="">All</option>{(key === 'campus' ? activeAcademic(master.campuses) : key === 'branch' ? academicOptions(master, 'branch', { campus: draft.campus })
+          : (key === 'academic' ? academicYears() : ['Pending Review', 'Under Review', 'Revision Required', 'Resubmitted'])
+            .map(value => ({ id: value, label: value }))).map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
+      </select></label>)}
+  </div>;
+  if (route.student && route.version) return <ResumeReview key={route.student + route.version + route.edit} identity={identity}
+    student={route.student} version={route.version} title={route.title} own={false} edit={route.edit} close={() => navigateBank(tab)} />;
 
   return <div className="career-bank">
-    <PageHeader title="Resume Bank" description="Review career profiles shared by students at your institution." />
-    <nav className="career-tabs" aria-label="Resume Bank sections">{['Directory', 'Insights', 'Shortlists', 'Export history'].map(item =>
-      <button key={item} className="secondary" aria-pressed={tab === item} disabled={busy} onClick={() => {
+    <header className="resume-workspace-header"><div><h1>Resume Review Centre</h1><p>Review student resumes, manage feedback and publish university templates.</p></div></header>
+    <nav className="ojt-tabs" aria-label="Resume Bank sections">{modules.filter(item =>
+      !directory?.scoped || !['Templates', 'Shortlists', 'Export history'].includes(item)).map(item =>
+      <button key={item} aria-current={tab === item ? 'page' : undefined} onClick={() => {
         setTab(item); setView(undefined);
-        if (['Shortlists', 'Export history'].includes(item)) void run(loadActivity);
+        if (item !== 'Review queue' && draft.reviewStatus) setDraft({ ...draft, reviewStatus: '' });
       }}>{item}</button>)}</nav>
-    <div aria-live="polite">{busy && <p>Working…</p>}{feedback}</div>
-    {!directory && !busy && <button onClick={() => void run(load)}>Retry loading directory</button>}
+    {tab === 'Templates' && <ResumeTemplates identity={identity} />}
+    {['Directory', 'Review queue', 'Review history'].includes(tab) && reviewed && <dl className="resume-review-metrics">
+      {Object.entries({ 'Students with resumes': reviewed.withResume, 'Pending review': reviewed.review?.['Pending Review'] || 0,
+        'Under review': reviewed.review?.['Under Review'] || 0, 'Revision required': reviewed.review?.['Revision Required'] || 0,
+        Approved: reviewed.review?.Approved || 0 }).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
+    </dl>}
+    <BrandLoading busy={busy} compact={Boolean(directory)} label={directory ? "Working" : "Loading Resume Bank"} />{feedback}
+    {!directory && !busy && ['Directory', 'Review queue', 'Review history', 'Insights'].includes(tab) &&
+      <button onClick={() => void run(async () => { await load(); })}>Retry loading directory</button>}
     {tab === 'Insights' && reviewed && <section className="panel career-panel">
       <h2>Shared profile activity</h2><dl className="career-facts">
         <div><dt>Active student accounts</dt><dd>{reviewed.registered}</dd></div>
@@ -368,26 +405,12 @@ export function ResumeBank({ identity, collegeId, uid }: { identity: Identity; c
           {Object.entries(data).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 12).map(([name, count]) => <label key={name}>
             {name} · {String(count)}<meter min={0} max={Math.max(1, reviewed.shared)} value={Number(count)} /></label>)}</div>)}
     </section>}
-    {tab === 'Directory' && !view && <>
-      <form className="panel career-panel" onSubmit={event => { event.preventDefault(); apply(draft); }}>
-        <fieldset disabled={busy}><legend>Filter students</legend>{filterFields}
-          <div className="career-actions">
-            <button>Apply filters</button><button type="button" className="secondary" onClick={() => { setDraft({}); apply({}); }}>Clear filters</button>
-            <button type="button" className="secondary" onClick={() => {
-              const name = window.prompt('Filter preset name')?.trim().slice(0, 80);
-              if (!name) return;
-              const next = { ...presets, [name]: draft };
-              localStorage.setItem(presetKey, JSON.stringify(next)); setPresets(next);
-            }}>Save filter preset</button>
-            <select aria-label="Load filter preset" value="" onChange={event => {
-              if (event.target.value) { const filter = presets[event.target.value]; setDraft(filter); apply(filter); }
-            }}><option value="">Load a preset</option>{Object.keys(presets).map(name => <option key={name}>{name}</option>)}</select>
-          </div>
-        </fieldset>
-      </form>
+    {['Directory', 'Review queue', 'Review history'].includes(tab) && !view && <>
+      <section className="panel career-panel">{filterFields}
+        <button type="button" className="text-button" onClick={() => setDraft({})}>Clear filters</button></section>
       {directory && <section className="panel career-panel">
         <h2>{directory.count} matching students</h2>
-        <div className="career-actions">
+        {!directory.scoped && tab === 'Directory' && <div className="career-actions">
           <button className="secondary" disabled={busy || !directory.count || directory.count > 100} onClick={() => void run(async () => {
             const result = await call<{ ids: string[] }>(identity, 'matching', { filter: applied });
             setPicked(result.ids);
@@ -420,16 +443,28 @@ export function ResumeBank({ identity, collegeId, uid }: { identity: Identity; c
               });
             }}>Request updates</button>
           </>}
-        </div>
+        </div>}
         {!directory.rows.length ? <p>No shared profiles match these filters.</p> : <div className="career-table" tabIndex={0} aria-label="Student directory">
-          <table><thead><tr>{['Select', 'Student', 'Enrollment', 'Department', 'Graduation', 'CGPA', 'Skills', 'Resume', 'Completion', 'Placement', 'Updated', 'Actions'].map(label => <th key={label}>{label}</th>)}</tr></thead>
+          <table><thead><tr>{['Select', 'Student', 'Enrollment', 'Campus', 'Program', 'Branch', 'Academic year', 'Version', 'Review status', 'Reviewer', 'Updated', 'Actions'].map(label => <th key={label}>{label}</th>)}</tr></thead>
           <tbody>{directory.rows.map(row => <tr key={row.id}>
             <td><input aria-label={`Select ${row.base.name || row.base.email}`} type="checkbox" checked={picked.includes(row.id)} onChange={() => toggle(row.id)} /></td>
             <td><strong>{row.base.name || row.base.email}</strong></td><td>{row.base.eligibilityNumber}</td>
-            <td>{String(row.career.department || row.base.branch || '')}</td><td>{row.base.batch}</td><td>{String(row.career.cgpa ?? '—')}</td>
-            <td>{values(row.career, 'skills').slice(0, 5).map(skill => skill.name).join(', ')}</td>
-            <td>{row.primary || row.legacy ? 'Available' : 'Missing'}</td><td>{row.completion}%</td><td>{row.placement}</td>
-            <td>{date(row.updated)}</td><td><button className="secondary" onClick={() => open(row)}>View profile</button></td>
+            <td>{campusLabel(String(row.base.campus || ''), master)}</td>
+            <td>{findAcademic(master.programmes, String(row.base.program || ''))?.label || row.base.program || '—'}</td>
+            <td>{findAcademic(master.branches, String(row.base.branch || ''))?.label || row.base.branch || '—'}</td>
+            <td>{typeof row.base.semester === 'number' ? Math.ceil(row.base.semester / 2) : '—'}</td>
+            <td>{row.primary ? `Version ${row.primary.version}` : row.legacy ? 'Original attachment' : '—'}</td>
+            <td><span className="resume-status" data-status={row.resumeReview?.status}>{row.resumeReview?.status || '—'}</span></td>
+            <td>{tab === 'Review history' ? row.career.latestReview?.reviewerName : row.resumeReview?.reviewer || '—'}</td>
+            <td>{tab === 'Review history' ? <>{date(row.career.latestReview?.date)}<br />{row.career.latestReview?.count} marks · {row.career.latestReview?.summary}</>
+              : date(row.primary?.modified || row.updated)}</td>
+            <td><div className="resume-controls">
+              {(row.primary || row.legacy) && <button className="secondary" onClick={() => navigateBank(tab, row,
+                tab === 'Review history' ? row.career.latestReview?.version : row.primary?.id || 'legacy')}>
+                {tab === 'Review history' ? 'Open history' : 'View resume'}</button>}
+              {row.primary && tab !== 'Review history' && <button className="primary" onClick={() => navigateBank(tab, row, row.primary!.id, true)}>Review resume</button>}
+              <button className="text-button" onClick={() => open(row)}>View profile</button>
+            </div></td>
           </tr>)}</tbody></table></div>}
         <div className="career-actions"><button className="secondary" disabled={busy || cursors.length < 2} onClick={() => navigate(cursors.slice(0, -1))}>Previous</button>
           <span>Page {cursors.length}</span><button className="secondary" disabled={busy || !directory.next} onClick={() => navigate([...cursors, directory.next])}>Next</button></div>
@@ -447,7 +482,7 @@ export function ResumeBank({ identity, collegeId, uid }: { identity: Identity; c
         {[...view.versions, ...(view.legacy ? [{ id: 'legacy', title: 'Existing profile resume', modified: undefined }] : [])].map(version =>
           <div className="career-entry" key={version.id}><strong>{version.title}{version.id === view.primary?.id ? ' · Primary' : ''}</strong>
             <p>Updated {date(version.modified)}</p><div className="career-actions">
-              <button className="secondary" disabled={busy} onClick={() => file(view, version.id)}>Preview</button>
+              <button className="secondary" disabled={busy} onClick={() => navigateBank(tab, view, version.id)}>View resume and history</button>
               <button className="secondary" disabled={busy} onClick={() => file(view, version.id, true)}>Download</button></div></div>)}
         {!view.versions.length && !view.legacy && <p>No resume uploaded.</p>}
         {values(view.career, 'certificates').filter(item => item.attachment).map(item =>

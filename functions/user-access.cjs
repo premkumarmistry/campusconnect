@@ -2,10 +2,13 @@ const { getApp } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
 const { getFirestore, FieldPath, FieldValue } = require('firebase-admin/firestore');
 const { onCall, HttpsError } = require('firebase-functions/v2/https');
+const { canonicalCampus, lookup, readAcademicMaster } = require('./academic-data.cjs');
 const registry = {
   users: ['view', 'create', 'edit', 'approve', 'reject', 'suspend', 'deactivate', 'archive', 'export', 'assign_role'],
   roles: ['view', 'create', 'edit', 'delete', 'assign'],
   security: ['revoke'],
+  ojt: ['view', 'review', 'documents', 'export'],
+  resume: ['view', 'review', 'publish'],
   audit: ['view', 'export'],
 };
 const permissions = Object.entries(registry).flatMap(([module, actions]) => actions.map(action => module + '.' + action));
@@ -112,6 +115,7 @@ exports.userAccess = onCall({ timeoutSeconds: 120 }, async ({ auth, data }) => {
       department: directory?.department || profile?.branch || '', batch: directory?.batch || profile?.batch || null,
       academic: directory?.academic || (profile?.semester ? Math.ceil(profile.semester / 2) : null),
       program: profile?.program || '', number: directory?.number || profile?.eligibilityNumber || '',
+      campus: profile?.campus || '', school: profile?.schoolId || '',
       verified: account?.emailVerified ?? null, registered: account?.metadata.creationTime ?? '',
       lastLogin: account?.metadata.lastSignInTime ?? '', alumni: directory?.alumni === true,
       scopeData: { department: directory?.department || '', batch: directory?.batch ?? null, academic: directory?.academic ?? null },
@@ -124,7 +128,7 @@ exports.userAccess = onCall({ timeoutSeconds: 120 }, async ({ auth, data }) => {
     const accounts = new Map(authUsers.map(user => [user.uid, user]));
     const metadata = await db.getAll(...documents.map(doc => details.doc(doc.id)),
       ...documents.map(doc => students.doc(doc.id)),
-      { fieldMask: ['name', 'department', 'number', 'batch', 'academic', 'alumni', 'status', 'branch', 'semester', 'program', 'eligibilityNumber'] });
+      { fieldMask: ['name', 'department', 'number', 'batch', 'academic', 'alumni', 'status', 'branch', 'semester', 'program', 'eligibilityNumber', 'campus', 'schoolId'] });
     return documents.map((doc, index) => enrich(doc.id, doc.data(), metadata[index].data(),
       metadata[index + documents.length].data(), accounts.get(doc.id)));
   }
@@ -137,6 +141,7 @@ exports.userAccess = onCall({ timeoutSeconds: 120 }, async ({ auth, data }) => {
     requireGrant('users.view', undefined, true);
     if (exportMode) requireGrant('users.export', undefined, true);
     const filter = data.filter || {};
+    const master = await readAcademicMaster(db);
     const cursor = data.cursor ? key(data.cursor) : '';
     const counts = { total: 0, active: 0, unverified: 0, recent: 0, byRole: {}, byDepartment: {}, byStatus: {} };
     let selected = [];
@@ -157,6 +162,7 @@ exports.userAccess = onCall({ timeoutSeconds: 120 }, async ({ auth, data }) => {
             value: (Object.hasOwn(map, value) ? map[value] : 0) + 1 });
         }
         if (filter.search && !lower([row.email, row.name, row.number].join(' ')).includes(lower(filter.search))) continue;
+        if (filter.campus && canonicalCampus(row.campus, master) !== filter.campus) continue;
         if (['role', 'department', 'batch', 'academic', 'program', 'status'].some(field => filter[field] && lower(String(row[field] ?? '')) !== lower(filter[field]))) continue;
         if (filter.verified && String(row.verified) !== filter.verified) continue;
         if ((filter.registered && !(Date.parse(row.registered) >= Date.parse(filter.registered))) ||
@@ -171,8 +177,12 @@ exports.userAccess = onCall({ timeoutSeconds: 120 }, async ({ auth, data }) => {
     if (exportMode) {
       if (selected.length > 500 || cursor) fail('resource-exhausted', 'Narrow the filters to export up to 500 users.');
       await audit.add(event('User export', 'directory', { count: selected.length }));
-      const columns = ['name', 'email', 'number', 'role', 'department', 'batch', 'academic', 'program', 'status', 'verified', 'registered', 'lastLogin', 'alumni'];
-      return { csv: [columns.join(','), ...selected.map(row => columns.map(field => csvCell(row[field])).join(','))].join('\r\n') };
+      const columns = ['name', 'email', 'number', 'role', 'campus', 'school', 'department', 'batch', 'academic', 'program', 'status', 'verified', 'registered', 'lastLogin', 'alumni'];
+      return { csv: [columns.join(','), ...selected.map(row => {
+        const display = { ...row, campus: lookup(master.campuses, row.campus)?.label || row.campus,
+          school: lookup(master.schools, row.school)?.label || row.school };
+        return columns.map(field => csvCell(display[field])).join(',');
+      })].join('\r\n') };
     }
     const pendingCount = admin ? (await pending.where('collegeId', '==', collegeId).count().get()).data().count : null;
     const roleCount = admin ? (await roles.where('active', '==', true).count().get()).data().count : null;

@@ -290,3 +290,18 @@
   .portal--erp .header-content .brand { gap: .45rem; }
   .portal--erp .header-content .brand-wordmark { padding-inline-start: .45rem; }
 }
+.job-extraction-table { overflow: auto; }
+.job-extraction-table table { border-collapse: collapse; width: 100%; text-align: left; }
+.job-extraction-table :is(td,th) { padding: .55rem; border-bottom: 1px solid color-mix(in srgb,currentColor 20%, transparent); }
+.job-extraction-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-items: start; gap: 1rem; }
+.job-extraction-grid > * { min-width: 0; }
+.job-extraction-grid td { overflow-wrap: anywhere; }
+@media (max-width: 900px) { .job-extraction-grid { grid-template-columns: minmax(0,1fr); } }
+
+.assistant-overview-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+
+.brand-loading--compact { justify-items: start; padding: .55rem 0; }
+.brand-loading--compact .brand-loading-content { grid-auto-flow: column; align-items: center; text-align: start; }
+.brand-loading--compact .brand-loading-mark { width: 2.75rem; padding: .28rem; gap: .2rem; border-radius: .45rem; }
+.brand-loading--compact .brand-loading-track { height: 2px; }
+.brand-loading--leaving i { animation: none; }

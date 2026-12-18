@@ -4,7 +4,7 @@ import { collection, doc, getDoc, getDocs, limit, orderBy, query, startAfter,
 import type { Identity } from './firebase';
 import { formatDeadline, type Job } from './jobs';
 import { publishedJob } from './opportunities';
-import { EmptyState, Notice, PageHeader } from './ui';
+import { BrandLoading, EmptyState, Notice, PageHeader } from './ui';
 
 type Entry = { id: string; recordedAt: string; job?: Job };
 const pageSize = 20;
@@ -79,7 +79,7 @@ export function OpportunityHistory({ identity, collegeId, bookmarks = false }: {
         );
       })}
     </ul>
-    {busy && <Notice>Loading your opportunities…</Notice>}
+    <BrandLoading busy={busy} label="Loading your opportunities" />
     {error && <Notice error>Could not load your opportunities.{' '}
       <button className="text-button" onClick={() => load(request.after)}>Try again</button></Notice>}
     {hasMore && !error && <button className="secondary" disabled={busy} onClick={() => load(cursor)}>Load more</button>}

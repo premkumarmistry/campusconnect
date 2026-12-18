@@ -6,11 +6,13 @@ import {
 } from 'firebase/firestore/lite';
 import type { Identity } from './firebase';
 import { JobInterest } from './job-interest';
-import { applicationUrl, extractJobFields, jobTypes, limits } from './job-import';
-import { campuses } from './campuses';
+import { createJobShareCode } from './job-share';
+import { readLocalPdf } from './pdf-text';
+import { applicationUrl, extractJobFields, jobTypes, limits, reviewAdvertisement } from './job-import';
+import { activeAcademic, campusId, campusLabel, useAcademicMaster, type AcademicMaster } from './academic-master';
 import { formatDeadline } from './jobs';
 import { JobDetail } from './opportunities';
-import { EmptyState, Notice, PageHeader } from './ui';
+import { BrandLoading, EmptyState, Notice, PageHeader } from './ui';
 
 const pageSize = 30;
 
@@ -75,7 +77,7 @@ function publicationNotice(deadline: string) {
     : 'Job published and accepting student interest. Its link is ready to share.';
 }
 
-function whatsAppMessage(job: PublishedJob, shareUrl: string) {
+function whatsAppMessage(job: PublishedJob, shareUrl: string, master: AcademicMaster) {
   const deadline = job.deadline ? `${formatDeadline(`${job.deadline}T18:29:59Z`)} (India time)` : 'Not specified';
   return [
     '*CampusConnect job opportunity*',
@@ -85,8 +87,8 @@ function whatsAppMessage(job: PublishedJob, shareUrl: string) {
     `*Job type:* ${job.jobType || 'Not specified'}`,
     `*Location:* ${job.location || 'Not specified'}`,
     `*Application deadline:* ${deadline}`,
-    ...(job.eligibleCampuses?.length ? [`*Eligible campuses:* ${job.eligibleCampuses.join(', ')}`]
-      : job.eligibleCampus ? [`*Eligible campus:* ${job.eligibleCampus}`] : []),
+    ...(job.eligibleCampuses?.length ? [`*Eligible campuses:* ${job.eligibleCampuses.map(campus => campusLabel(campus, master)).join(', ')}`]
+      : job.eligibleCampus ? [`*Eligible campus:* ${campusLabel(job.eligibleCampus, master)}`] : []),
     ...(job.eligibleYear ? [`*Eligible graduation year:* ${job.eligibleYear}`] : []),
     ...(job.summary ? ['', '*About the role*', job.summary] : []),
     '',
@@ -99,18 +101,23 @@ type DraftMatch = { id: string; title: string; company: string };
 
 function DraftEditor({ draft, findMatches, onSave, onCancel }: {
   draft: Draft | null;
-  findMatches: (url: string, draftId?: string) => Promise<DraftMatch[]>;
+  findMatches: (fields: DraftFields, draftId?: string) => Promise<DraftMatch[]>;
   onSave: (fields: DraftFields, draft: Draft | null, publish: boolean) => Promise<void>;
   onCancel: () => void;
 }) {
+  const { master } = useAcademicMaster();
   const [fields, setFields] = useState<DraftFields>(() => ({
     ...emptyDraft, ...draft, eligibleCampus: '',
     eligibleCampuses: draft?.eligibleCampuses?.length ? draft.eligibleCampuses : draft?.eligibleCampus ? [draft.eligibleCampus] : [],
   }));
   const [saving, setSaving] = useState(false);
   const [preview, setPreview] = useState(false);
+  const [readingPdf, setReadingPdf] = useState(false);
+  const [sourceReview, setSourceReview] = useState<ReturnType<typeof reviewAdvertisement>>();
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
   const [duplicate, setDuplicate] = useState<{ matches: DraftMatch[]; fields: DraftFields; publish: boolean }>();
+  const selectedCampuses = fields.eligibleCampuses.map(value => campusId(value, master) || value);
+  const activeCampuses = activeAcademic(master.campuses);
 
   const year = Number(new Intl.DateTimeFormat('en-IN', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format());
   const years = [...new Set([...Array.from({ length: 9 }, (_, index) => String(year - 4 + index)),
@@ -118,6 +125,7 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
 
   function change<K extends keyof DraftFields>(field: K, value: DraftFields[K]) {
     setDuplicate(undefined);
+    if (field === 'sourceText') setSourceReview(undefined);
     setFields((current) => ({ ...current, [field]: value }));
   }
 
@@ -134,7 +142,7 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
         company: fields.company.trim(), title: fields.title.trim(), jobType: fields.jobType,
         location: fields.location.trim(), deadline: fields.deadline, destinationUrl,
         sourceText: fields.sourceText.trim(), summary: fields.summary.trim(),
-        eligibleCampus: '', eligibleCampuses: fields.eligibleCampuses, eligibleYear: fields.eligibleYear,
+        eligibleCampus: '', eligibleCampuses: [...new Set(selectedCampuses)], eligibleYear: fields.eligibleYear,
     };
     const issue = publish ? publicationIssue(next) : undefined;
     if (issue) {
@@ -148,8 +156,8 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
     setSaving(true);
     setFeedback(undefined);
     try {
-      if (checkDuplicate && next.destinationUrl !== draft?.destinationUrl) {
-        const matches = await findMatches(next.destinationUrl, draft?.id);
+      if (checkDuplicate && (!draft || next.destinationUrl !== draft.destinationUrl || next.company !== draft.company || next.title !== draft.title || next.deadline !== draft.deadline)) {
+        const matches = await findMatches(next, draft?.id);
         if (matches.length > 0) {
           setDuplicate({ matches, fields: next, publish });
           return;
@@ -167,8 +175,26 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
     }
   }
 
+  async function loadAdvertisement(file: File) {
+    if (fields.sourceText.trim() && !window.confirm('Replace the advertisement text with text from this PDF?')) return;
+    setReadingPdf(true);
+    try {
+      const { text } = await readLocalPdf(file);
+      if (text.length > limits.sourceText) {
+        setFeedback({ text: 'The PDF exceeds the draft source text limit. Paste the relevant excerpt.', error: true });
+        return;
+      }
+      change('sourceText', text);
+      setSourceReview(reviewAdvertisement(text));
+      setFeedback({ text: 'PDF text is ready to review.' });
+    } catch (error) {
+      setFeedback({ text: error instanceof Error ? error.message : 'The PDF could not be read.', error: true });
+    } finally { setReadingPdf(false); }
+  }
+
   function fillFields() {
     setDuplicate(undefined);
+    setSourceReview(reviewAdvertisement(fields.sourceText));
     const extracted = extractJobFields(fields.sourceText);
     const additions = Object.entries(extracted).filter(([key, value]) => value && !fields[key as keyof typeof extracted].trim());
     setFields((current) => ({ ...current, ...Object.fromEntries(additions) }));
@@ -186,13 +212,34 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
           <input type="url" value={fields.destinationUrl} maxLength={limits.destinationUrl} required
             onChange={(event) => change('destinationUrl', event.target.value)} />
         </label>
+        <label>Read a text-based PDF advertisement
+          <input type="file" accept=".pdf,application/pdf" disabled={readingPdf} onChange={event => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (file) void loadAdvertisement(file);
+          }} />
+        </label>
+        <div className={sourceReview ? 'job-extraction-grid' : undefined}>
         <label>Job advertisement
           <textarea value={fields.sourceText} maxLength={limits.sourceText} rows={7} required
             onChange={(event) => change('sourceText', event.target.value)} />
         </label>
+        {sourceReview && <details open>
+          <summary>Advertisement extraction review</summary>
+          <p>Check conflicting or missing values against the original. Paste verified extra requirements into the editable student-facing summary.</p>
+          <div className="job-extraction-table"><table>
+            <thead><tr><th>Field</th><th>Source text</th><th>Review</th></tr></thead>
+            <tbody>{sourceReview.map(entry => <tr key={entry.field}>
+              <td>{({ company: 'Company', title: 'Job title', location: 'Location', jobType: 'Employment type',
+                deadline: 'Application deadline', destinationUrl: 'Application URL' } as Record<string, string>)[entry.field] || entry.field}</td>
+              <td>{entry.values.join(' / ') || '?'}</td><td>{entry.status}</td>
+            </tr>)}</tbody>
+          </table></div>
+        </details>}
+        </div>
         <p className="metadata">Paste a WhatsApp post with labels such as Company, Role, Apply link, or Last date. Numeric dates use day-month-year.</p>
         <button type="button" className="text-button" disabled={!fields.sourceText.trim()} onClick={fillFields}>
-          Fill fields from advertisement
+          Review and fill from advertisement
         </button>
         </section>
         <section className="job-editor-section">
@@ -223,9 +270,13 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
           <div className="job-campus-options" role="group" aria-label="Eligible campuses">
             <button className="secondary" type="button" aria-pressed={!fields.eligibleCampuses.length}
               onClick={() => change('eligibleCampuses', [])}>All campuses</button>
-            {campuses.map(campus => <label key={campus}><input type="checkbox" checked={fields.eligibleCampuses.includes(campus)}
+            {activeCampuses.map(campus => <label key={campus.id}><input type="checkbox" checked={selectedCampuses.includes(campus.id)}
               onChange={event => change('eligibleCampuses', event.target.checked
-                ? [...fields.eligibleCampuses, campus] : fields.eligibleCampuses.filter(value => value !== campus))} /> {campus}</label>)}
+                ? [...selectedCampuses, campus.id] : selectedCampuses.filter(value => value !== campus.id))} /> {campus.label}</label>)}
+            {selectedCampuses.filter(id => !activeCampuses.some(campus => campus.id === id)).map(id =>
+              <button className="secondary" key={id} type="button" onClick={() => change('eligibleCampuses', selectedCampuses.filter(value => value !== id))}>
+                Remove historical selection · {campusLabel(id, master)}
+              </button>)}
           </div>
           <label>Eligible graduation year<select value={fields.eligibleYear}
             onChange={event => change('eligibleYear', event.target.value)}>
@@ -248,7 +299,7 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
             deadlineAt: fields.deadline ? `${fields.deadline}T23:59:59.999+05:30` : undefined, publishedAt: '' }} />
         </section>}
         {duplicate && <section className="duplicate-warning" aria-labelledby="duplicate-heading">
-          <h3 id="duplicate-heading" role="status">This application link is already in use</h3>
+          <h3 id="duplicate-heading" role="status">Possible duplicate opportunity</h3>
           <p>Review the matching jobs before continuing. Employers sometimes share one form across multiple roles.</p>
           <ul>{duplicate.matches.map(({ id, title, company }) =>
             <li key={id}>{title || 'Untitled job'}{company && ` · ${company}`}</li>)}</ul>
@@ -268,14 +319,19 @@ function DraftEditor({ draft, findMatches, onSave, onCancel }: {
 function PublicationPanel({ identity, collegeId, draft, onBack }: {
   identity: Identity; collegeId: string; draft: Draft; onBack: () => void;
 }) {
+  const { master } = useAcademicMaster();
   const [published, setPublished] = useState<PublishedJob>();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
   const [manualCopy, setManualCopy] = useState('');
   const [confirmClose, setConfirmClose] = useState(false);
+  const [shareCode, setShareCode] = useState('');
+  const [shareFailed, setShareFailed] = useState(false);
+  const [shareAttempt, setShareAttempt] = useState(0);
   const origin = import.meta.env.VITE_PUBLIC_ORIGIN?.trim() || window.location.origin;
-  const shareUrl = new URL(`/j/${draft.id}`, origin).href;
+  const shareUrl = shareCode ? new URL(`/j/${shareCode}`, origin).href : '';
+  const isPublished = Boolean(published);
   const summary = draft.summary ?? '';
   const issue = publicationIssue(draft);
   const upToDate = Boolean(published && published.version >= draft.version && published.applicationEnabled);
@@ -292,6 +348,19 @@ function PublicationPanel({ identity, collegeId, draft, onBack }: {
     });
     return () => { current = false; };
   }, [identity, collegeId, draft.id]);
+
+  useEffect(() => {
+    if (!isPublished) return;
+    let current = true;
+    setShareFailed(false);
+    setShareCode('');
+    void createJobShareCode(identity, collegeId, draft.id).then(code => {
+      if (current) setShareCode(code);
+    }).catch(() => {
+      if (current) setShareFailed(true);
+    });
+    return () => { current = false; };
+  }, [identity, collegeId, draft.id, isPublished, shareAttempt]);
 
   async function publish() {
     setBusy(true);
@@ -347,12 +416,12 @@ function PublicationPanel({ identity, collegeId, draft, onBack }: {
       <div className="account-actions">
         {!published?.closedAt && <button className="primary" type="button" disabled={loading || busy || Boolean(issue) || upToDate}
           onClick={() => void publish()}>{published ? 'Publish new changes' : 'Publish job'}</button>}
-        {published && (
+        {published && shareUrl && (
           <details className="copy-options">
             <summary className="primary">Copy link</summary>
             <div className="copy-options-list">
               <button className="text-button" type="button" onClick={() => void copy(shareUrl)}>Link only</button>
-              <button className="text-button" type="button" onClick={() => void copy(whatsAppMessage(published, shareUrl))}>
+              <button className="text-button" type="button" onClick={() => void copy(whatsAppMessage(published, shareUrl, master))}>
                 With WhatsApp message
               </button>
             </div>
@@ -374,9 +443,12 @@ function PublicationPanel({ identity, collegeId, draft, onBack }: {
       {published?.closedAt && <p>Applications closed</p>}
       {published && (
         <>
-          <label>Student job link<input readOnly value={shareUrl} onFocus={(event) => event.target.select()} /></label>
+          {shareUrl ? <label>Student job link<input readOnly value={shareUrl} onFocus={(event) => event.target.select()} /></label>
+            : shareFailed ? <p role="alert">Could not prepare the short link. <button type="button" className="text-button"
+              onClick={() => setShareAttempt(value => value + 1)}>Try again</button></p>
+              : <p role="status">Preparing short link…</p>}
           {!published.closedAt && upToDate && published.version === draft.version && <p>Edit and save the draft to publish new changes.</p>}
-          {new URL(shareUrl).hostname.match(/^(localhost|127\.0\.0\.1)$/) && (
+          {shareUrl && new URL(shareUrl).hostname.match(/^(localhost|127\.0\.0\.1)$/) && (
             <p>Use the hosted CampusConnect site to share links with students on other devices.</p>
           )}
         </>
@@ -460,13 +532,20 @@ export function JobDrafts({ identity, collegeId, uid, canViewInterest, startWith
     setRefresh((value) => value + 1);
   }
 
-  async function findMatches(url: string, draftId?: string): Promise<DraftMatch[]> {
+  async function findMatches(fields: DraftFields, draftId?: string): Promise<DraftMatch[]> {
     const drafts = collection(identity.db, 'colleges', collegeId, 'jobDrafts');
-    const { docs } = await getDocs(query(drafts, where('destinationUrl', '==', url), limit(5)));
-    return docs.filter((item) => item.id !== draftId && item.get('destinationUrl') === url).slice(0, 4).map((item) => {
-      const { title, company } = item.data();
-      return { id: item.id, title, company };
-    });
+    const norm = (value: unknown) => String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const company = norm(fields.company);
+    const title = norm(fields.title);
+    const [exact, recent] = await Promise.all([
+      getDocs(query(drafts, where('destinationUrl', '==', fields.destinationUrl), limit(5))),
+      company && title ? getDocs(query(drafts, orderBy('updatedAt', 'desc'), limit(pageSize))) : Promise.resolve(undefined),
+    ]);
+    const related = recent?.docs.filter(item => norm(item.get('company')) === company && norm(item.get('title')) === title &&
+      (!fields.deadline || !item.get('deadline') || fields.deadline === item.get('deadline'))) || [];
+    const combined = new Map([...exact.docs, ...related].map(item => [item.id, item]));
+    if (draftId) combined.delete(draftId);
+    return [...combined.values()].slice(0, 4).map(item => ({ id: item.id, title: item.get('title'), company: item.get('company') }));
   }
 
   function open(draft: Draft | null) {
@@ -503,7 +582,7 @@ export function JobDrafts({ identity, collegeId, uid, canViewInterest, startWith
                 onClick={() => setRefresh((value) => value + 1)}>Refresh drafts</button>
             </div>
             {error && <Notice error>{error}</Notice>}
-            {busy && <Notice>Loading drafts…</Notice>}
+            <BrandLoading busy={busy} label="Loading drafts" />
             {!error && !busy && visibleRows.length === 0 &&
               <EmptyState title={rows.length ? 'No loaded drafts match your search.' : 'No job drafts yet.'} />}
             {visibleRows.length > 0 && <div className="records-scroll"><table className="records-table">

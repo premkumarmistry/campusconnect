@@ -5,16 +5,30 @@ import {
 } from 'firebase/firestore/lite';
 import type { Identity } from './firebase';
 import { StudentDetails } from './job-interest';
-import { Notice } from './ui';
+import { BrandLoading, Notice } from './ui';
 import { approveRosterRequests } from './roster-approval';
 import { parseRosterFile, validateRosterRows, type RosterEntry } from './roster-file';
+import { activeAcademic, campusId, campusLabel, findAcademic, filterAcademicPaths, useAcademicMaster, type AcademicMaster } from './academic-master';
 import './roster-import.css';
 
 type Matched = RosterEntry & { pending?: QueryDocumentSnapshot; approved?: QueryDocumentSnapshot };
 const pageSize = 25;
 const rosterPath = (identity: Identity, collegeId: string) => collection(identity.db, 'colleges', collegeId, 'studentRoster');
-const stored = (row: RosterEntry, uid: string) => ({
-  ...row, branchKey: row.branch.toLowerCase(), updatedAt: serverTimestamp(), updatedBy: uid,
+function academicImport(row: RosterEntry, master: AcademicMaster) {
+  const campus = findAcademic(master.campuses, row.campus), school = findAcademic(master.schools, row.school);
+  const program = findAcademic(master.programmes, row.program);
+  const branch = findAcademic(master.branches.filter(record => !program || !record.programmeIds?.length || record.programmeIds.includes(program.id)), row.branch);
+  const mapped = Boolean(campus && school && program && branch &&
+    filterAcademicPaths(master, { campus: campus.id, school: school.id, programme: program.id, branch: branch.id }).length);
+  const semester = Number(row.semester);
+  return { campusId: campus?.active ? campus.id : '', schoolId: mapped ? school!.id : '', programmeId: program?.active ? program.id : '',
+    branchId: mapped ? branch!.id : '', academicYear: mapped && Number.isInteger(semester) && semester >= 1 && semester <= (program?.semesters || 0)
+      ? Math.ceil(semester / 2) : 0, academicReview: !(mapped && Number.isInteger(semester) && semester >= 1 && semester <= (program?.semesters || 0)) };
+}
+const stored = (row: RosterEntry, uid: string, master: AcademicMaster) => ({
+  ...Object.fromEntries(Object.entries(row).filter(([key, value]) => ['email', 'name', 'branch', 'batch'].includes(key) || value)),
+  ...Object.fromEntries(Object.entries(academicImport(row, master)).filter(([key, value]) => key === 'academicReview' || value)),
+  branchKey: row.branch.toLowerCase(), updatedAt: serverTimestamp(), updatedBy: uid,
 });
 
 async function readRoster(identity: Identity, collegeId: string, branch: string, batch: string, cursor?: QueryDocumentSnapshot) {
@@ -35,6 +49,8 @@ async function readRoster(identity: Identity, collegeId: string, branch: string,
   const memberships = index(approved.docs);
   return {
     rows: page.map(item => ({ email: item.id, name: String(item.get('name')), branch: String(item.get('branch')),
+      campus: String(item.get('campus') || ''), school: String(item.get('school') || ''), program: String(item.get('program') || ''),
+      semester: String(item.get('semester') || ''),
       batch: Number(item.get('batch')), pending: requests.get(item.id), approved: memberships.get(item.id) })),
     cursor: page.length === pageSize ? page.at(-1) : undefined,
   };
@@ -50,6 +66,7 @@ const eligible = (row: Matched) => !row.approved && row.pending?.get('emailVerif
 export function ImportedRoster({ identity, collegeId, onChange }: {
   identity: Identity; collegeId: string; onChange: () => void;
 }) {
+  const { master } = useAcademicMaster();
   const [rows, setRows] = useState<Matched[]>([]);
   const [cursor, setCursor] = useState<QueryDocumentSnapshot>();
   const [filter, setFilter] = useState({ branch: '', batch: '' });
@@ -98,7 +115,7 @@ export function ImportedRoster({ identity, collegeId, onChange }: {
       const uid = identity.auth.currentUser?.uid;
       if (!uid) throw new Error('Sign in again before importing.');
       const batch = writeBatch(identity.db);
-      for (const row of preview.entries) batch.set(doc(rosterPath(identity, collegeId), row.email), stored(row, uid));
+      for (const row of preview.entries) batch.set(doc(rosterPath(identity, collegeId), row.email), stored(row, uid, master), { merge: true });
       await batch.commit();
       const count = preview.entries.length;
       setPreview(undefined); setFileName(''); setSelection([]);
@@ -131,7 +148,7 @@ export function ImportedRoster({ identity, collegeId, onChange }: {
       if (errors.length) throw new Error(errors[0]);
       const uid = identity.auth.currentUser?.uid;
       if (!uid) throw new Error('Sign in again before saving.');
-      await setDoc(doc(rosterPath(identity, collegeId), editing.email), stored(entries[0], uid));
+      await setDoc(doc(rosterPath(identity, collegeId), editing.email), stored({ ...editing, ...entries[0] }, uid, master), { merge: true });
       setEditing(undefined); setView('');
       setNotice({ text: 'Roster details saved.' });
       await load();
@@ -142,7 +159,7 @@ export function ImportedRoster({ identity, collegeId, onChange }: {
     {notice && <Notice error={notice.error}>{notice.text}</Notice>}
     <details open={preview ? true : undefined} className="roster-import-block">
       <summary>Upload student roster</summary>
-      <p>Use Email, Branch and Batch (graduation year) columns. Name is optional. Uploading an email again updates its roster details.</p>
+      <p>Use Email, Branch and Batch (graduation year). Optionally include Name, Campus, School, Programme and Semester. Unresolved academic values will be flagged.</p>
       <div className="roster-import-actions">
         <label>Excel or CSV file<input type="file" accept=".xlsx,.csv" disabled={busy} onChange={event => {
           const input = event.currentTarget;
@@ -159,7 +176,9 @@ export function ImportedRoster({ identity, collegeId, onChange }: {
         <p>{preview.entries.length} valid rows · {preview.errors.length} issues.</p>
         {preview.errors.length > 0 && <ul>{preview.errors.slice(0, 12).map(error => <li key={error}>{error}</li>)}</ul>}
         {preview.entries.length > 0 && <ul>{preview.entries.slice(0, 5).map(row =>
-          <li key={row.email}>{row.email} · {row.branch} · {row.batch}</li>)}</ul>}
+          <li key={row.email}>{row.email} · {row.branch} · {row.batch}
+            {row.campus && ` · ${campusLabel(row.campus, master)}`}
+            {academicImport(row, master).academicReview && ' · Academic review required'}</li>)}</ul>}
         <div className="roster-import-actions">
           <button type="button" disabled={busy || !preview.entries.length || preview.errors.length > 0} onClick={commitImport}>Save roster entries</button>
           <button type="button" className="secondary" disabled={busy} onClick={() => { setPreview(undefined); setFileName(''); }}>Discard preview</button>
@@ -168,7 +187,8 @@ export function ImportedRoster({ identity, collegeId, onChange }: {
     </details>
 
     <form className="roster-import-actions" onSubmit={event => { event.preventDefault(); apply(draft); }}>
-      <label>Branch<input type="search" value={draft.branch} placeholder="For example, CSE" onChange={event => setDraft({ ...draft, branch: event.target.value })} /></label>
+      <label>Branch<select value={draft.branch} onChange={event => setDraft({ ...draft, branch: event.target.value })}>
+        <option value="">All branches</option>{activeAcademic(master.branches).map(row => <option key={row.id} value={row.label}>{row.label}</option>)}</select></label>
       <label>Batch<input type="number" min={2000} max={2100} value={draft.batch} placeholder="Graduation year" onChange={event => setDraft({ ...draft, batch: event.target.value })} /></label>
       <button disabled={busy}>Apply filters</button>
       <button type="button" className="secondary" disabled={busy} onClick={() => {
@@ -182,13 +202,17 @@ export function ImportedRoster({ identity, collegeId, onChange }: {
         Approve selected ({ready.filter(row => selection.includes(row.email)).length})
       </button>
     </div>
-    <p className="metadata" aria-live="polite">{busy ? 'Working…' : `${rows.length} loaded · ${ready.length} ready to approve`}</p>
+    <BrandLoading busy={busy} compact label="Working on the roster" />
+    {!busy && <p className="metadata" role="status">{`${rows.length} loaded · ${ready.length} ready to approve`}</p>}
     {!busy && !loadFailed && !rows.length && <p>No imported students match these filters.</p>}
     {editing && <form className="roster-import-block roster-import-actions" onSubmit={saveEdit}>
       <h3>Edit roster entry</h3>
       <label>Email<input value={editing.email} readOnly /></label>
       <label>Name<input maxLength={100} value={editing.name} onChange={event => setEditing({ ...editing, name: event.target.value })} /></label>
-      <label>Branch<input required maxLength={80} value={editing.branch} onChange={event => setEditing({ ...editing, branch: event.target.value })} /></label>
+      <label>Branch<select required value={editing.branch} onChange={event => setEditing({ ...editing, branch: event.target.value })}>
+        {editing.branch && !activeAcademic(master.branches).some(row => row.label === editing.branch) &&
+          <option value={editing.branch}>{editing.branch} (historical)</option>}
+        {activeAcademic(master.branches).map(row => <option key={row.id} value={row.label}>{row.label}</option>)}</select></label>
       <label>Batch<input type="number" required min={2000} max={2100} value={editing.batch || ''} onChange={event => setEditing({ ...editing, batch: Number(event.target.value) })} /></label>
       <button disabled={busy}>Save changes</button>
       <button type="button" className="secondary" onClick={() => setEditing(undefined)}>Cancel</button>

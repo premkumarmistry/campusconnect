@@ -1,4 +1,5 @@
-export type RosterEntry = { email: string; name: string; branch: string; batch: number };
+export type RosterEntry = { email: string; name: string; branch: string; batch: number;
+  campus?: string; school?: string; program?: string; semester?: string };
 export const maxRosterRows = 300;
 const normalizeHeader = (value: unknown) => String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 const headers = {
@@ -6,6 +7,10 @@ const headers = {
   name: ['name', 'fullname', 'studentname'],
   branch: ['branch', 'department', 'specialization'],
   batch: ['batch', 'graduationyear', 'passingyear', 'yearofgraduation'],
+  campus: ['campus', 'centre', 'campusid'],
+  school: ['school', 'schoolid'],
+  program: ['programme', 'program', 'degree', 'programmeid'],
+  semester: ['semester', 'currentsemester'],
 };
 
 export function validateRosterRows(rows: unknown[][]) {
@@ -36,7 +41,11 @@ export function validateRosterRows(rows: unknown[][]) {
     else if (seen.has(email)) issue = 'Duplicate email in this file';
     if (issue) errors.push(`Row ${index + 2}: ${issue}.`);
     else {
-      entries.push({ email, name, branch, batch });
+      const academic = Object.fromEntries(['campus', 'school', 'program', 'semester'].flatMap(field => {
+        const fieldValue = value(field);
+        return fieldValue ? [[field, fieldValue.slice(0, 120)]] : [];
+      }));
+      entries.push({ email, name, branch, batch, ...academic });
       seen.add(email);
     }
   });

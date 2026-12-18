@@ -52,8 +52,24 @@ const labelAliases = {
   destinationUrl: ['application link', 'application url', 'registration link', 'apply link', 'apply here', 'apply'],
 };
 
-export function extractJobFields(source: string) {
-  const labels = new Map<string, string>();
+const reviewAliases = {
+  'Description': ['job description', 'description', 'responsibilities'],
+  'Departments': ['eligible departments', 'eligible branches', 'branches', 'department', 'branch'],
+  'Graduation batches': ['eligible batches', 'batch', 'batch year', 'graduation year', 'passing year'],
+  'Minimum CGPA': ['minimum cgpa', 'cgpa', 'required cgpa'],
+  'Academic percentage': ['minimum percentage', 'academic percentage', 'percentage'],
+  'Backlogs': ['backlogs', 'active backlogs', 'backlog restrictions'],
+  'Required skills': ['skills required', 'required skills', 'mandatory skills', 'technical skills'],
+  'Preferred skills': ['preferred skills', 'nice to have'],
+  'Salary': ['salary', 'ctc', 'package', 'salary package', 'compensation'],
+  'Stipend': ['stipend', 'internship stipend'],
+  'Recruitment stages': ['selection process', 'recruitment stages', 'interview rounds'],
+  'Instructions': ['instructions', 'important instructions', 'notes'],
+  'Service agreement': ['bond', 'service agreement', 'service bond'],
+};
+
+function readLabels(source: string) {
+  const labels = new Map<string, string[]>();
   for (const line of source.split(/\r?\n/)) {
     const stripped = line.trim().replace(/^[^\p{L}\p{N}*_~]+/u, '')
       .replace(/^([*_~]+)(.+)\1$/, '$2').replace(/^[*_~]+\s*/, '');
@@ -61,10 +77,29 @@ export function extractJobFields(source: string) {
     if (!match) continue;
     const label = match[1].trim().toLowerCase().replace(/\s+/g, ' ');
     const value = match[2].trim().replace(/^([*_~]+)(.+)\1$/, '$2').replace(/^[*_~]+\s+/, '').trim();
-    if (value && !labels.has(label)) labels.set(label, value);
+    if (value) labels.set(label, [...new Set([...(labels.get(label) || []), value])]);
   }
-  const value = (key: keyof typeof labelAliases, max: number) =>
-    labelAliases[key].map((label) => labels.get(label)).find((candidate) => candidate && candidate.length <= max) ?? '';
+  return labels;
+}
+
+export function reviewAdvertisement(source: string) {
+  const labels = readLabels(source);
+  const result = Object.entries({ ...labelAliases, ...reviewAliases }).map(([field, aliases]) => {
+    const values = [...new Set(aliases.flatMap(alias => labels.get(alias) || []))];
+    const status = values.length > 1 ? 'Conflicting labels' : values.length === 0 ? 'Missing' :
+      field === 'deadline' && !normalizeDeadline(values[0]) ? 'Unrecognized date' :
+      field === 'destinationUrl' && !applicationUrl(values[0].replace(/^<|>$/g, '')) ? 'Unrecognized link' : 'Explicit label';
+    return { field, values, status };
+  });
+  return result;
+}
+
+export function extractJobFields(source: string) {
+  const review = reviewAdvertisement(source);
+  const value = (key: keyof typeof labelAliases, max: number) => {
+    const entry = review.find(item => item.field === key);
+    return entry?.status === 'Explicit label' && entry.values[0].length <= max ? entry.values[0] : '';
+  };
   const type = value('jobType', 32).toLowerCase().replace(/[-\s]+/g, ' ');
   const link = value('destinationUrl', limits.destinationUrl).replace(/^<|>$/g, '');
   return {

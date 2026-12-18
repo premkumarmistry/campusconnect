@@ -11,7 +11,7 @@
     "ignore": ["**/.*", "**/node_modules/**"],
     "headers": [
       {
-        "regex": "^/($|index\\.html$|account/?$|career-profile/?$|overview$|opportunities/?$|saved/?$|tnp(/.*)?$|j(/.*)?$)",
+        "regex": "^/($|index\\.html$|account/?$|career-profile/?$|my-resume/?$|assistant/?$|ojt/?$|overview$|opportunities/?$|saved/?$|tnp(/.*)?$|j(/.*)?$)",
         "headers": [{ "key": "Cache-Control", "value": "no-store" }]
       },
       {
@@ -23,7 +23,10 @@
       { "source": "/j/**", "destination": "/index.html" },
       { "source": "/tnp{,/**}", "destination": "/index.html" },
       { "source": "/account", "destination": "/index.html" },
+      { "source": "/ojt", "destination": "/index.html" },
+      { "source": "/assistant", "destination": "/index.html" },
       { "source": "/career-profile", "destination": "/index.html" },
+      { "source": "/my-resume", "destination": "/index.html" },
       { "source": "/overview", "destination": "/index.html" },
       { "regex": "^/(opportunities|saved|prototype)/?$", "destination": "/index.html" }
     ]

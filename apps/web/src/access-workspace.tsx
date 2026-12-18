@@ -2,7 +2,10 @@
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import type { Identity } from './firebase';
-import { Notice, PageHeader } from './ui';
+import { BrandLoading, Notice, PageHeader } from './ui';
+import { StudentDetails } from './job-interest';
+import { ProfileDialog } from './profile-dialog';
+import { activeAcademic, academicYears, campusLabel, useAcademicMaster } from './academic-master';
 import './access-workspace.css';
 
 type Values = Record<string, string>;
@@ -11,7 +14,7 @@ type Role = { id?: string; name: string; description: string; category: string; 
 type Boot = { admin: boolean; registry: Record<string, string[]>; grants: string[] };
 type Row = { id: string; email: string; name: string; number: string; role: string; legacyRole: string; department: string;
   batch?: number; academic?: number; program: string; status: string; verified: boolean | null; registered: string;
-  lastLogin: string; alumni: boolean; actions: string[] };
+  lastLogin: string; alumni: boolean; actions: string[]; campus?: string };
 type Audit = { id: string; actor: string; action: string; target: string; date: number; result: string };
 type Directory = { rows: Row[]; count: number; counts: { total: number; active: number; recent: number; unverified: number;
   byDepartment: Record<string, number>; byRole: Record<string, number>; byStatus: Record<string, number> };
@@ -107,6 +110,7 @@ function RoleEditor({ role, roles, boot, busy, close, save, remove }: {
 }
 
 export function AccessWorkspace({ identity }: { identity: Identity }) {
+  const { master } = useAcademicMaster();
   const [boot, setBoot] = useState<Boot>();
   const [tab, setTab] = useState('Overview');
   const [busy, setBusy] = useState(false);
@@ -202,16 +206,19 @@ export function AccessWorkspace({ identity }: { identity: Identity }) {
       current.reset(); setNotice({ text: 'Staff account created and setup email sent.' });
     });
   }
-  const filters = { search: 'Name, email or ID', role: 'Role', department: 'Department', program: 'Degree', batch: 'Graduation year',
+  const filters = { search: 'Name, email or ID', role: 'Role', campus: 'Campus', department: 'Department', program: 'Programme', batch: 'Graduation year',
     academic: 'Academic year', status: 'Status', verified: 'Email verified', registered: 'Registered since', activity: 'Last login since', alumni: 'Alumni' };
   const filterOptions: Record<string, string[]> = { role: ['student', 'staff', 'coordinator', 'admin'], status: states,
-    verified: ['true', 'false'], alumni: ['true', 'false'] };
+    verified: ['true', 'false'], alumni: ['true', 'false'],
+    department: [...new Set([...activeAcademic(master.schools), ...activeAcademic(master.branches)].map(row => row.label))].sort(),
+    campus: activeAcademic(master.campuses).map(row => row.id), program: activeAcademic(master.programmes).map(row => row.id), academic: academicYears() };
   const rows = directory?.rows || [];
   return <div className="access-workspace">
     <PageHeader title="User & Access Management" description="Manage institutional accounts, scoped permissions and administrative activity." />
+    {import.meta.env.VITE_OJT_ENABLED === 'true' && has('ojt.view') && <a className="secondary" href="/tnp/ojt">OJT Management</a>}
     {boot && <nav className="access-actions" aria-label="Access workspace">{tabs.map(item =>
       <button className="secondary" aria-pressed={tab === item} key={item} disabled={busy} onClick={() => switchTab(item)}>{item}</button>)}</nav>}
-    <div aria-live="polite">{busy && <p>Working…</p>}{notice && <Notice error={notice.error}>{notice.text}</Notice>}</div>
+    {!detail && <div aria-live="polite"><BrandLoading busy={busy} compact={Boolean(boot)} label={boot ? "Working" : "Loading access workspace"} />{notice && <Notice error={notice.error}>{notice.text}</Notice>}</div>}
     {!boot && !busy && <button onClick={() => void run(init)}>Retry loading access</button>}
     {tab === 'Overview' && boot && <section className="panel access-panel">
       <h2>Institution accounts</h2>
@@ -233,7 +240,8 @@ export function AccessWorkspace({ identity }: { identity: Identity }) {
       <form onSubmit={event => { event.preventDefault(); apply(draft); }}>
         <div className="access-grid">{Object.entries(filters).map(([key, label]) => <label key={key}>{label}
           {filterOptions[key] ? <select value={draft[key] || ''} onChange={event => setDraft({ ...draft, [key]: event.target.value })}>
-            <option value="">Any</option>{filterOptions[key].map(value => <option key={value} value={value}>{value === 'true' ? 'Yes' : value === 'false' ? 'No' : value}</option>)}</select>
+            <option value="">Any</option>{filterOptions[key].map(value => <option key={value} value={value}>{key === 'campus' ? campusLabel(value, master)
+              : value === 'true' ? 'Yes' : value === 'false' ? 'No' : value}</option>)}</select>
             : <input type={['registered', 'activity'].includes(key) ? 'date' : 'search'} value={draft[key] || ''}
                 onChange={event => setDraft({ ...draft, [key]: event.target.value })} />}</label>)}</div>
         <div className="access-actions"><button disabled={busy}>Apply filters</button>
@@ -257,8 +265,11 @@ export function AccessWorkspace({ identity }: { identity: Identity }) {
             {has('roles.assign') && <option value="assignment">Replace custom role assignments</option>}</select></label>
           {kind === 'status' && <label>New status<select name="status">
             {states.filter(value => allowsStatus(value, boot.grants)).map(value => <option key={value}>{value}</option>)}</select></label>}
-          {kind === 'metadata' && <><label>Department<input name="department" /></label><label>Batch<input name="batch" type="number" min={2000} max={2100} /></label>
-            <label>Academic year<input name="academic" type="number" min={1} max={8} /></label></>}
+          {kind === 'metadata' && <><label>Department<select name="department"><option value="">Keep current</option>
+            {filterOptions.department.map(value => <option key={value}>{value}</option>)}</select></label>
+            <label>Batch<input name="batch" type="number" min={2000} max={2100} /></label>
+            <label>Academic year<select name="academic"><option value="">Keep current</option>
+              {filterOptions.academic.map(value => <option key={value}>{value}</option>)}</select></label></>}
           {kind === 'assignment' && <RolePicker roles={roles} initial={[]} />}
           <button disabled={busy}>Apply to selected</button>
         </form>}
@@ -328,23 +339,34 @@ export function AccessWorkspace({ identity }: { identity: Identity }) {
       </form><AuditTable rows={events} />
       {auditNext && <button className="secondary" disabled={busy} onClick={() => void run(() => loadAudit(auditNext))}>Load older events</button>}
     </section>}
-    {detail && <section className="panel access-panel access-detail" aria-label="User details">
-      <div className="access-actions"><h2>{detail.row.name || detail.row.email}</h2><button className="secondary" disabled={busy} onClick={() => setDetail(undefined)}>Close account</button></div>
-      <p>{detail.row.email} · {detail.row.role} · {detail.row.status}</p>
+    {detail && <ProfileDialog title={detail.row.name || detail.row.email}
+      subtitle={[detail.row.email, detail.row.role, detail.row.status].join(' · ')} onClose={() => setDetail(undefined)}>
+      <div aria-live="polite"><BrandLoading busy={busy} compact label="Updating account" />
+        {notice && <Notice error={notice.error}>{notice.text}</Notice>}</div>
+      {import.meta.env.VITE_OJT_ENABLED === 'true' && boot?.admin && detail.row.role === 'student' &&
+        <a className="secondary" href={'/tnp/ojt?student=' + encodeURIComponent(detail.row.id)}>Create individual OJT requirement</a>}
+      {boot?.admin && detail.row.role === 'student' && <a className="secondary" href={'/tnp/academic-master?student=' + encodeURIComponent(detail.row.id)}>
+        Review student academics</a>}
       <div className="access-actions">{['Account', 'Effective access', 'Security', ...(boot?.admin ? ['Activity'] : [])].map(item =>
         <button key={item} className="secondary" aria-pressed={detailTab === item} onClick={() => setDetailTab(item)}>{item}</button>)}</div>
-      {detailTab === 'Account' && <form key={detail.row.id + detail.row.name + detail.row.department} onSubmit={event => {
+      {detailTab === 'Account' && <><form key={detail.row.id + detail.row.name + detail.row.department} onSubmit={event => {
         event.preventDefault(); const data = new FormData(event.currentTarget);
         update([detail.row.id], 'metadata', { ...Object.fromEntries(data), alumni: data.has('alumni') });
       }}>
         <fieldset disabled={!detail.actions.includes('users.edit') || busy}><legend>Directory details</legend>
           <div className="access-grid">{Object.entries({ name: 'Name', number: 'Student or employee ID', department: 'Department',
-            batch: 'Graduation year', academic: 'Academic year' }).map(([key, label]) => <label key={key}>{label}
-              <input name={key} defaultValue={String(detail.row[key as keyof Row] ?? '')} /></label>)}
+            batch: 'Graduation year', academic: 'Academic year' }).map(([key, label]) => {
+              const value = String(detail.row[key as keyof Row] ?? '');
+              return <label key={key}>{label}{filterOptions[key] ? <select name={key} defaultValue={value}>
+                <option value="">Not set</option>{value && !filterOptions[key].includes(value) && <option>{value}</option>}
+                {filterOptions[key].map(option => <option key={option}>{option}</option>)}</select>
+                : <input name={key} defaultValue={value} />}</label>;
+            })}
             <label className="access-check"><input type="checkbox" name="alumni" defaultChecked={detail.row.alumni} />Alumni</label></div>
           {detail.actions.includes('users.edit') && <button>Save directory details</button>}
         </fieldset>
-      </form>}
+      </form>{detail.row.role === 'student' && <StudentDetails identity={identity}
+        row={{ uid: detail.row.id, email: detail.row.email }} autoPreview />}</>}
       {detailTab === 'Effective access' && <>
         <p>{detail.row.role === 'admin' ? 'System administrator · Institution-wide access' : `Account role · ${detail.row.role}${detail.row.legacyRole ? ' · ' + detail.row.legacyRole : ''}`}</p>
         {detail.roles?.map(role => <div key={role.id}><strong>{role.name} · {scopes[role.scope.kind]}{role.scope.values.length ? ' · ' + role.scope.values.join(', ') : ''}</strong>
@@ -370,6 +392,6 @@ export function AccessWorkspace({ identity }: { identity: Identity }) {
         </div>
       </>}
       {detailTab === 'Activity' && <AuditTable rows={detail.events || []} />}
-    </section>}
+    </ProfileDialog>}
   </div>;
 }

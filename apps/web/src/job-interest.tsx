@@ -1,11 +1,13 @@
-import { Fragment, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { ProfileDialog } from './profile-dialog';
+import { campusLabel, findAcademic, useAcademicMaster } from './academic-master';
 import {
   collection, doc, documentId, getDoc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, startAfter, Timestamp, where,
   type DocumentData, type QueryDocumentSnapshot,
 } from 'firebase/firestore/lite';
 import type { Identity } from './firebase';
 import { ProfileAttachments } from './profile-attachments';
-import { EmptyState, Notice, PageHeader } from './ui';
+import { BrandLoading, EmptyState, Notice, PageHeader } from './ui';
 
 const pageSize = 30;
 
@@ -47,7 +49,7 @@ export function PublishedInterestDirectory({ identity, collegeId }: { identity: 
         {message && <Notice error action={<button className="secondary" onClick={() => {
           setMessage(''); setBusy(true); setAttempt(value => value + 1);
         }}>Retry</button>}>{message}</Notice>}
-        {busy && <Notice>Loading reports…</Notice>}
+        <BrandLoading busy={busy} label="Loading reports" />
         {!busy && !message && !jobs.length && <EmptyState title="No published jobs to report on." />}
         <ul className="roster-list">{jobs.map(job => <li key={job.id}><div><strong>{String(job.get('title'))}</strong>
           <p className="metadata">{String(job.get('company'))}</p></div>
@@ -115,7 +117,10 @@ function downloadReport(title: string, rows: Row[]) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function StudentDetails({ identity, row }: { identity: Identity; row: Pick<Row, 'uid' | 'email'> }) {
+export function StudentDetails({ identity, row, autoPreview }: {
+  identity: Identity; row: Pick<Row, 'uid' | 'email'>; autoPreview?: boolean;
+}) {
+  const { master } = useAcademicMaster();
   const [profile, setProfile] = useState<DocumentData | null>();
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -134,7 +139,7 @@ export function StudentDetails({ identity, row }: { identity: Identity; row: Pic
 
   if (error) return <p role="alert">Could not load the student profile. <button className="text-button"
     onClick={() => setAttempt((value) => value + 1)}>Retry</button></p>;
-  if (profile === undefined) return <p role="status">Loading student profile…</p>;
+  if (profile === undefined) return <BrandLoading busy compact label="Loading student profile" />;
   if (profile === null) return <p>This student’s profile is unavailable.</p>;
 
   const email = typeof profile.email === 'string' ? profile.email : row.email;
@@ -143,12 +148,14 @@ export function StudentDetails({ identity, row }: { identity: Identity; row: Pic
     <dl className="interest-profile">
       {email && <div><dt>Institutional email</dt><dd>{email}</dd></div>}
       {profileFields.map(([label, key]) => {
-        const value = profile[key];
+        const raw = profile[key];
+        const value = key === 'campus' && typeof raw === 'string' ? campusLabel(raw, master) :
+          key === 'branch' && typeof raw === 'string' ? findAcademic(master.branches, raw)?.label || raw : raw;
         return (typeof value === 'string' || typeof value === 'number') && value !== ''
           ? <div key={key}><dt>{label}</dt><dd>{value}</dd></div> : null;
       })}
     </dl>
-    <ProfileAttachments identity={identity} uid={row.uid} />
+    <ProfileAttachments identity={identity} uid={row.uid} autoPreview={autoPreview} />
     </>
   );
 }
@@ -159,7 +166,7 @@ export function JobInterest({ identity, collegeId, jobId, title, onBack }: {
   const [rows, setRows] = useState<Row[]>([]);
   const [cursor, setCursor] = useState<QueryDocumentSnapshot>();
   const [loading, setLoading] = useState(true);
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState<Row>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -255,7 +262,7 @@ export function JobInterest({ identity, collegeId, jobId, title, onBack }: {
         <button className="text-button" disabled={exporting} onClick={onBack}>Back to jobs</button>
         <button className="text-button" disabled={loading || exporting} onClick={() => setAttempt((value) => value + 1)}>Refresh</button>
       </div>
-      {loading && <Notice>Loading interested students…</Notice>}
+      <BrandLoading busy={loading} label="Loading interested students" />
       {notice && <Notice>{notice}</Notice>}
       {error && <Notice error>{error}</Notice>}
       {!loading && !error && visibleRows.length === 0 && <EmptyState title={rows.length
@@ -264,19 +271,21 @@ export function JobInterest({ identity, collegeId, jobId, title, onBack }: {
       {visibleRows.length > 0 && <div className="records-scroll"><table className="records-table">
         <thead><tr><th scope="col">Student email</th><th scope="col">Employer link</th><th scope="col">First request</th></tr></thead>
         <tbody>
-        {visibleRows.map((row) => <Fragment key={row.uid}><tr>
+        {visibleRows.map((row) => <tr key={row.uid}>
           <td>
-            <button className="text-button" aria-expanded={selected === row.uid}
-              onClick={() => setSelected((current) => current === row.uid ? undefined : row.uid)}>
+            <button className="text-button" aria-haspopup="dialog" onClick={() => setSelected(row)}>
               {row.email || 'View student profile'}
             </button>
           </td>
           <td><span className={row.requestedAt ? 'tag tag--eligible' : 'metadata'}>
             {row.requestedAt ? 'Link requested' : 'No request recorded'}</span></td>
           <td>{row.requestedAt ? dateFormat.format(row.requestedAt) : '—'}</td>
-        </tr>{selected === row.uid && <tr><td colSpan={3}><StudentDetails identity={identity} row={row} /></td></tr>}</Fragment>)}
+        </tr>)}
         </tbody>
       </table></div>}
+      {selected && <ProfileDialog title="Student profile" subtitle={selected.email} onClose={() => setSelected(undefined)}>
+        <StudentDetails identity={identity} row={selected} autoPreview />
+      </ProfileDialog>}
       {cursor && <button className="text-button" disabled={loading || exporting} onClick={() => void loadMore()}>Load more students</button>}
     </section>
   );

@@ -111,6 +111,24 @@ input::placeholder, textarea::placeholder { color: #64748b; }
 .secondary:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent); }
 .text-button { border: 1px solid transparent; background: transparent; color: var(--accent-strong); }
 .text-button:hover:not(:disabled) { background: var(--accent-soft); }
+.portal :where(button:not([class])),
+.portal :where(input)::file-selector-button {
+  min-height: 2.75rem;
+  padding: .5rem .8rem;
+  border: 1px solid var(--control-border);
+  border-radius: .58rem;
+  background: var(--surface);
+  color: var(--accent-strong);
+  font: inherit;
+  font-size: .9rem;
+  font-weight: 670;
+  cursor: pointer;
+}
+.portal :where(button:not([class]):hover:not(:disabled)),
+.portal :where(input)::file-selector-button:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
 .account-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; margin-block: .8rem; }
 .notice { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .6rem; margin-block: .65rem; padding: .8rem .95rem; border: 1px solid #bfdbfe; border-radius: .6rem; color: #1e40af; background: #eff6ff; }
 .notice--error { border-color: #fecaca; color: var(--danger); background: #fef2f2; }

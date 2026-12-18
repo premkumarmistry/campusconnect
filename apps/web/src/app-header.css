@@ -1,0 +1,46 @@
+.portal--erp.portal--studio .site-header .header-content { min-height: 3.75rem; gap: .65rem; }
+.app-header-actions { display: flex; align-items: center; gap: .55rem; margin-inline-start: auto; }
+.app-icon-button, .app-account-trigger {
+  display: inline-flex; align-items: center; justify-content: center; gap: .55rem; min-height: 2.75rem;
+  border: 1px solid var(--border); border-radius: .55rem; background: var(--surface); color: var(--ink); cursor: pointer;
+}
+.app-icon-button { width: 2.75rem; padding: 0; flex: none; }
+.app-icon-button span, .app-icon-button svg { display: block; }
+.app-icon-button:hover, .app-account-trigger:hover { background: var(--accent-soft); }
+.app-account { position: relative; border-inline-start: 1px solid var(--border); padding-inline-start: .55rem; }
+.app-account-trigger { padding: .23rem .45rem; text-align: start; list-style: none; }
+.app-account-trigger::-webkit-details-marker { display: none; }
+.app-avatar { display: grid; width: 2rem; height: 2rem; place-items: center; flex: none; overflow: hidden;
+  border-radius: 50%; color: var(--accent-strong); background: var(--accent-soft); font-size: .77rem; font-weight: 750; }
+.app-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.app-account-label { display: grid; min-width: 0; }
+.app-account-label strong { max-width: 14rem; font-size: .87rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.app-account small { color: var(--muted); font-size: .73rem; }
+.app-account-menu { position: absolute; inset: calc(100% + .5rem) 0 auto auto; z-index: 32; width: min(19rem, calc(100vw - 1.5rem));
+  padding: .45rem; border: 1px solid var(--border); border-radius: .65rem; color: var(--ink); background: var(--surface);
+  box-shadow: 0 .65rem 2rem #20102028; }
+.app-account-summary { display: flex; gap: .65rem; align-items: flex-start; padding: .6rem; overflow-wrap: anywhere; }
+.app-account-summary small { display: block; }
+.app-account-menu > :is(a,button) { display: flex; align-items: center; text-align: start; gap: .5rem; min-height: 2.65rem;
+  width: 100%; padding: .5rem .6rem; border: 0; border-radius: .32rem; background: transparent; font-size: .9rem; cursor: pointer; }
+.app-account-menu > :is(a,button):hover { background: var(--accent-soft); }
+.app-account-menu > .app-account-signout { border-top: 1px solid var(--border); color: var(--danger); }
+@media (min-width: 761px) {
+  .portal--erp.portal--studio.portal--workspace[data-sidebar-collapsed="true"] { grid-template-columns: 0 minmax(0, 1fr); }
+  .portal--workspace[data-sidebar-collapsed="true"] .portal-navigation { visibility: hidden; }
+}
+@media (max-width: 760px) {
+  .portal--erp.portal--studio .site-header .header-content { min-height: 3.45rem; }
+  .app-collapse, .app-account-label, .app-account-trigger > svg { display: none; }
+  .app-header-actions { gap: .3rem; }
+  .app-account { padding-inline-start: .3rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app-theme-toggle span { animation: theme-icon .24s ease-out both; }
+  .app-account[open] .app-account-menu { animation: account-menu-in .16s ease-out both; }
+  .portal--studio :is(.site-header,.portal-main,.portal-navigation,.panel,.app-icon-button,.app-account-trigger) {
+    transition: background-color .22s ease, border-color .22s ease, color .22s ease;
+  }
+}
+@keyframes theme-icon { from { transform: rotate(-25deg) scale(.8); opacity: .45; } to { transform: none; opacity: 1; } }
+@keyframes account-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }

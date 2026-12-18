@@ -3,7 +3,8 @@ import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore/l
 import type { Identity } from './firebase';
 import { formatDeadline, type Job } from './jobs';
 import { JobCard, matchesEligibility, publishedJob } from './opportunities';
-import { EmptyState, Notice, PageHeader } from './ui';
+import { BrandLoading, CareersPhoto, EmptyState, Notice, PageHeader } from './ui';
+import { campusLabel, useAcademicMaster } from './academic-master';
 
 const jobLimit = 20;
 type Profile = { name: string; campus?: string; batch: number };
@@ -15,14 +16,16 @@ function Metrics({ values }: { values: [string, number][] }) {
 }
 
 function HomeJobs({ jobs, profile }: { jobs: Job[]; profile: Profile }) {
+  const { master } = useAcademicMaster();
   if (!jobs.length) return <EmptyState title="No opportunities to display." />;
   return <ul className="job-list home-job-list">{jobs.map(job =>
-    <JobCard key={job.token} job={job} eligible={matchesEligibility(job, profile)} />)}</ul>;
+    <JobCard key={job.token} job={job} eligible={matchesEligibility(job, profile, master)} />)}</ul>;
 }
 
 export function LiveOverview({ identity, collegeId, profile, canReport = false, canCreate = true }: {
   identity: Identity; collegeId: string; profile?: Profile; canReport?: boolean; canCreate?: boolean;
 }) {
+  const { master } = useAcademicMaster();
   const [data, setData] = useState<Overview>();
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -60,20 +63,28 @@ export function LiveOverview({ identity, collegeId, profile, canReport = false, 
     (!job.deadlineAt || Date.parse(job.deadlineAt) > Date.now())) ?? [];
   const closing = open.filter(job => job.deadlineAt && Date.parse(job.deadlineAt) - Date.now() <= 259200000)
     .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
-  const recommended = profile ? open.filter(job => matchesEligibility(job, profile)) : [];
+  const recommended = profile ? open.filter(job => matchesEligibility(job, profile, master)) : [];
   return <section className={profile ? 'live-overview student-home' : 'live-overview'}>
     {profile ? <header className="home-welcome">
       <div className="home-welcome-copy">
         <h1>Welcome, {profile.name.trim() || 'student'}</h1>
+        <p>{[profile.campus && campusLabel(profile.campus, master), profile.batch && `Class of ${profile.batch}`].filter(Boolean).join(' · ')}</p>
+        <div className="assistant-overview-actions">
+          <a className="primary" href="/">Explore opportunities</a>
+          <a className="secondary" href="/assistant">Open CampusConnect AI</a>
+        </div>
       </div>
-      <a className="primary" href="/">Explore opportunities <span aria-hidden="true">→</span></a>
+      <CareersPhoto className="home-welcome-photo" />
     </header>
-      : <PageHeader title="Placement overview" description="Recent opportunities and recorded engagement."
-      action={canCreate && <a className="primary" href="/tnp/jobs/new">Create opportunity</a>} />}
+      : <div className="staff-overview-heading"><PageHeader title="Placement overview" description="Recent opportunities and recorded engagement."
+        action={<div className="assistant-overview-actions">
+          {canCreate && <a className="primary" href="/tnp/jobs/new">Create opportunity</a>}
+          <a className={canCreate ? 'secondary' : 'primary'} href="/tnp/assistant">Open CampusConnect AI</a>
+        </div>} /></div>}
     {error && <Notice error action={<button className="secondary" onClick={() => {
       setError(false); setAttempt(value => value + 1);
     }}>Try again</button>}>The overview couldn’t load.</Notice>}
-    {!data && !error && <div className="live-skeleton panel" role="status">Loading overview…</div>}
+    {!data && !error && <div className="panel"><BrandLoading busy label="Loading overview" /></div>}
     {data && (profile ? <>
       <div className="home-shortcuts" aria-label="Job activity">
         {([

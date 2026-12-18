@@ -1,0 +1,37 @@
+.resume-workspace { display: grid; gap: .75rem; min-width: 0; }
+.resume-workspace-header { display: flex; justify-content: space-between; align-items: center; gap: .7rem; flex-wrap: wrap; }
+.portal--erp.portal--studio .resume-workspace-header h1 { font-size: clamp(1.45rem, 3vw, 1.9rem); margin: 0; }
+.resume-workspace-header p { margin: .3rem 0 0; color: var(--muted); }
+.resume-controls { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
+.resume-controls :is(select,input) { width: auto; max-width: 100%; }
+.resume-controls input { width: 9rem; }
+.resume-controls button { min-height: 2.25rem; padding: .3rem .55rem; }
+.resume-annotation-toolbar { padding: .55rem; border: 1px solid var(--border); border-radius: .6rem; background: var(--surface); }
+.resume-annotation-toolbar [aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); }
+.resume-review-grid { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(16rem, 24rem); gap: .8rem; }
+.resume-review-grid--expanded { grid-template-columns: minmax(0, 1fr); }
+.resume-document { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 19rem),1fr)); gap: .5rem; min-width: 0; }
+.resume-feedback { display: grid; gap: .65rem; min-width: 0; padding: .8rem; background: var(--surface); border-radius: .65rem; border: 1px solid var(--border); }
+.resume-feedback fieldset { display: grid; gap: .5rem; min-width: 0; border: 1px solid var(--border); }
+.resume-feedback p { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: .35rem; }
+.resume-feedback h3 { margin-block: .25rem; }
+.resume-pdf { min-width: 0; padding: .5rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--surface); color: var(--ink); }
+.resume-pdf-scroll { min-width: 0; padding: .55rem; background: var(--canvas); margin-top: .45rem; height: min(73vh, 56rem); overflow: auto; overscroll-behavior: contain; }
+.resume-paper { position: relative; margin-inline: auto; background: white; box-shadow: 0 2px 9px #0003; }
+.resume-paper canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
+.resume-mark-layer--edit { touch-action: none; cursor: crosshair; }
+.resume-pdf:fullscreen .resume-pdf-scroll { height: calc(100dvh - 6rem); }
+.resume-template-grid { display: grid; gap: .7rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,18rem),1fr)); }
+.resume-template-card { padding: .85rem; }
+.resume-checkbox { display: flex; align-items: center; }
+.resume-checkbox input { width: 1.2rem; min-height: 1.2rem; }
+.resume-comments { padding-inline-start: 1.4rem; }
+.resume-comments [aria-pressed=true] { background: var(--accent-soft); }
+.resume-status { display: inline-block; padding: .13rem .4rem; border-radius: .35rem; background: var(--accent-soft); color: var(--accent-strong); white-space: nowrap; font-size: .77rem; }
+.resume-status[data-status="Not Uploaded"] { background: var(--canvas); color: var(--muted); }
+.resume-status[data-status="Approved"] { background: color-mix(in srgb,#16804c 18%,var(--surface)); color: var(--ink); }
+.resume-review-metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(9rem,1fr)); gap: .45rem; margin: .55rem 0; }
+.resume-review-metrics div { border: 1px solid var(--border); border-radius: .5rem; background: var(--surface); padding: .55rem; }
+.resume-review-metrics dd { font-weight: 750; font-size: 1.3rem; margin: 0; }
+.resume-review-metrics dt { color: var(--muted); font-size: .8rem; }
+@media (max-width: 850px) { .resume-review-grid { grid-template-columns: minmax(0,1fr); } }

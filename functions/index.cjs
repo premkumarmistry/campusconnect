@@ -5,6 +5,9 @@ const { onCall, HttpsError } = require('firebase-functions/v2/https');
 const { defineString } = require('firebase-functions/params');
 const { randomUUID } = require('node:crypto');
 const JSZip = require('jszip');
+const { handleReview, handleTemplates } = require('./resume-review.cjs');
+const { authorization } = require('./user-access.cjs');
+const { canonicalCampus, lookup, readAcademicMaster } = require('./academic-data.cjs');
 
 const app = initializeApp();
 const database = defineString('CAREER_DATABASE_ID', { default: 'default' });
@@ -72,15 +75,17 @@ function score(base, career, photo, resume) {
     + (career.links?.some(link => link.url) ? 10 : 0) + (career.roles && career.locations ? 10 : 0);
 }
 
-function csv(rows) {
+function csv(rows, master) {
   const escape = value => {
     const plain = String(value ?? '');
     const safe = /^[\s\x00-\x1f]*[=+\-@]/.test(plain) ? "'" + plain : plain;
     return '"' + safe.replaceAll('"', '""') + '"';
   };
-  return ['Name,Email,Enrollment,Department,Degree,Graduation year,CGPA,Skills,Completion,Placement',
+  return ['Name,Email,Enrollment,Campus,Campus ID,Department,Degree,Academic year,Semester,Graduation year,CGPA,Skills,Completion,Placement',
     ...rows.map(({ base, career, completion, placement }) => [
-      base.name, base.email, base.eligibilityNumber, career.department || base.branch, base.program,
+      base.name, base.email, base.eligibilityNumber, lookup(master.campuses, base.campus)?.label || base.campus,
+      canonicalCampus(base.campus, master), career.department || lookup(master.branches, base.branch)?.label || base.branch, base.program,
+      base.academicYear || (base.semester ? Math.ceil(base.semester / 2) : ''), base.semester,
       base.batch, career.cgpa, career.skills?.map(item => item.name).join(', '), completion, placement,
     ].map(escape).join(','))].join('\r\n');
 }
@@ -100,11 +105,32 @@ exports.careerBank = onCall({ timeoutSeconds: 120, memory: '512MiB' }, async ({ 
   const own = member.role === 'student';
   const action = data?.action;
   const maxBytes = Math.min(5, Math.max(1, Number(uploadLimitMb.value()) || 5)) * 1024 * 1024;
-  const studentActions = ['self', 'save', 'upload', 'certificate', 'primary', 'remove', 'file'];
-  if (own && !studentActions.includes(action)) fail('permission-denied', 'Staff access is required.');
+  const studentActions = ['self', 'save', 'upload', 'shareLegacyResume', 'certificate', 'primary', 'remove', 'file'];
+  const sharedActions = ['reviewRead', 'templateList', 'templateFile'];
+  if (own && !studentActions.includes(action) && !sharedActions.includes(action)) fail('permission-denied', 'Staff access is required.');
+  let scopedGrant;
+  async function readScopedGrant(get) {
+    const assigned = (await get(college.collection('accessAssignments').doc(uid))).get('roles') || [];
+    const roles = await Promise.all(assigned.map(id => get(college.collection('accessRoles').doc(safeId(id)))));
+    return authorization(false, roles.filter(doc => doc.exists).map(doc => doc.data()), uid);
+  }
   if (!own && member.role !== 'admin') {
-    const role = member.role === 'staff' && (await college.collection('staffRoles').doc(safeId(member.roleId)).get()).data();
-    if (!role?.permissions?.includes('resumes')) fail('permission-denied', 'Resume Bank permission is required.');
+    const role = member.role === 'staff' && member.roleId && (await college.collection('staffRoles').doc(safeId(member.roleId)).get()).data();
+    if (!role?.permissions?.includes('resumes')) {
+      if (!['staff', 'coordinator'].includes(member.role) || !authorization ||
+          !['directory', 'file', 'resumeVersions', 'reviewRead', 'reviewDraft', 'reviewPublish'].includes(action)) {
+        fail('permission-denied', 'Resume Bank permission is required.');
+      }
+      const grant = await readScopedGrant(ref => ref.get());
+      if (!grant('resume.view', undefined, true)) fail('permission-denied', 'Resume Bank permission is required.');
+      scopedGrant = async (get, student, permission = 'resume.view') => {
+        const target = college.collection('accessDirectory').doc(student);
+        const scopeData = (get ? await get(target) : await target.get()).data() || {};
+        const current = get ? await readScopedGrant(get) : grant;
+        const row = { id: student, scopeData };
+        return current('resume.view', row) && current(permission, row);
+      };
+    }
   }
   if (!own && studentActions.includes(action) && action !== 'file') fail('permission-denied', 'Only students can edit their career profiles.');
   const bucket = () => getStorage(app).bucket(bucketName.value());
@@ -114,6 +140,7 @@ exports.careerBank = onCall({ timeoutSeconds: 120, memory: '512MiB' }, async ({ 
   const resumeStatus = student => studentRef(student).collection('careerStatus').doc('resume');
 
   async function record(student, supplied) {
+    if (scopedGrant && !await scopedGrant(undefined, student)) return null;
     const [membership, baseDoc, careerDoc, attachments, verified] = await Promise.all([
       memberRef.doc(student).get(), studentRef(student).get(), supplied ?? careers.doc(student).get(),
       db.getAll(studentRef(student).collection('attachments').doc('photo'),
@@ -159,11 +186,33 @@ exports.careerBank = onCall({ timeoutSeconds: 120, memory: '512MiB' }, async ({ 
     [row.base.name || row.id, row.base.branch, row.base.batch, descriptor].filter(Boolean)
       .map(p => String(p).replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 64)).join('_') + '.pdf';
 
+  if (['reviewRead', 'reviewDraft', 'reviewPublish'].includes(action)) {
+    return handleReview({ action, data, auth, uid, own, member, college, careers, memberRef, db, record, fail, safeId, timestamp, scopedGrant });
+  }
+  if (action === 'resumeVersions') {
+    const row = await record(safeId(data.student));
+    if (!row) fail('permission-denied', 'Resume access requires placement consent.');
+    return { versions: row.versions };
+  }
+  if (['templateList', 'templateFile', 'templateSave', 'templateVersions'].includes(action)) {
+    return handleTemplates({ action, data, own, uid, member, college, db, record, bucket, fail, safeId, timestamp });
+  }
+
   if (action === 'self') {
     const row = await record(uid);
     if (!row) fail('permission-denied', 'Student roster access is required.');
     const inbox = await requests.doc(uid).collection('messages').orderBy('createdAt', 'desc').limit(20).get();
     return { ...row, requests: inbox.docs.map(doc => ({ message: doc.get('message'), date: doc.get('createdAt').toMillis() })) };
+  }
+  if (action === 'shareLegacyResume') {
+    await db.runTransaction(async tx => {
+      const [account, resume] = await Promise.all([tx.get(memberRef.doc(uid)), tx.get(studentRef(uid).collection('attachments').doc('resume'))]);
+      if (account.get('active') !== true || account.get('role') !== 'student' || account.get('collegeId') !== member.collegeId ||
+          account.get('email') !== auth.token.email) fail('permission-denied', 'Active student access is required.');
+      if (!resume.exists || resume.get('contentType') !== 'application/pdf') fail('failed-precondition', 'Upload a resume before sharing.');
+      tx.set(careers.doc(uid), { consent: true, updatedAt: timestamp() }, { merge: true });
+    });
+    return {};
   }
   if (action === 'save') {
     const next = profileInput(data);
@@ -226,12 +275,19 @@ exports.careerBank = onCall({ timeoutSeconds: 120, memory: '512MiB' }, async ({ 
         const versions = career.versions || [];
         const previous = versions.find(item => item.id === replacement);
         if (replacement && !previous) fail('not-found', 'Version to replace was removed.');
-        if (!previous && versions.length >= 10) fail('resource-exhausted', 'Keep up to 10 resume versions.');
-        const version = { id, title, original, size: bytes.length, mime: 'application/pdf', version: (previous?.version || 0) + 1,
+        if (previous && (await tx.get(college.collection('resumeReviewVersions').doc(uid + '~' + previous.id))).exists) {
+          fail('failed-precondition', 'Upload a new version to preserve the reviewed resume.');
+        }
+        if (!previous && versions.length >= 30) fail('resource-exhausted', 'Keep up to 30 resume versions.');
+        const version = { id, title, original, size: bytes.length, mime: 'application/pdf',
+          version: Math.max(0, ...versions.map(item => Number(item.version) || 0)) + 1,
+          revisionRemarks: clean(data.revisionRemarks, 900),
           uploaded: previous?.uploaded ?? Date.now(), modified: Date.now() };
         tx.set(resumeStatus(uid), { available: true });
         tx.set(ref, { versions: [...versions.filter(item => item.id !== replacement), version],
-          primary: !career.primary || career.primary === replacement ? id : career.primary, updatedAt: timestamp() }, { merge: true });
+          primary: data.makePrimary === true || !career.primary || career.primary === replacement ? id : career.primary,
+          ...(data.shareForReview === true ? { consent: true } : {}), updatedAt: timestamp() }, { merge: true });
+        tx.create(college.collection('resumeVersionEvents').doc(), { actor: uid, student: uid, version: id, action: 'Upload', createdAt: timestamp() });
         return previous?.id;
       });
     } catch (error) {
@@ -247,6 +303,9 @@ exports.careerBank = onCall({ timeoutSeconds: 120, memory: '512MiB' }, async ({ 
       const ref = careers.doc(uid);
       const career = (await tx.get(ref)).data() || {};
       if (!career.versions?.some(item => item.id === id)) fail('not-found', 'Resume version was removed.');
+      if (action === 'remove' && (await tx.get(college.collection('resumeReviewVersions').doc(uid + '~' + id))).exists) {
+        fail('failed-precondition', 'Reviewed resume versions are kept with their feedback.');
+      }
       const versions = action === 'remove' ? career.versions.filter(item => item.id !== id) : career.versions;
       if (!versions.length) tx.delete(resumeStatus(uid));
       tx.update(ref, { versions, primary: action === 'primary' ? id : career.primary === id ? versions[0]?.id ?? null : career.primary,
@@ -267,17 +326,19 @@ exports.careerBank = onCall({ timeoutSeconds: 120, memory: '512MiB' }, async ({ 
   async function staffRecord(student, supplied) {
     const row = await record(student, supplied);
     if (!row) return null;
-    const meta = (await staffMeta.doc(student).get()).data();
+    const meta = scopedGrant ? undefined : (await staffMeta.doc(student).get()).data();
     return { ...row, notes: meta?.notes ?? '', placement: meta?.placement ?? 'Unspecified' };
   }
 
   if (action === 'directory' || action === 'matching') {
     const filter = data.filter || {};
+    const master = await readAcademicMaster(db);
     const split = value => clean(value, 500).toLowerCase().split(',').map(item => item.trim()).filter(Boolean);
     const exact = (value, selected) => !selected || String(value ?? '').toLowerCase() === clean(selected).toLowerCase();
     const includes = (value, selected) => !selected || String(value ?? '').toLowerCase().includes(clean(selected).toLowerCase());
     const bounds = (value, selected, compare) => !selected || (value != null && compare(Number(value), Number(selected)));
-    const metrics = { registered: 0, shortlisted: 0, shared: 0, withResume: 0, complete: 0, recent: 0, departments: {}, skills: {} };
+    const metrics = { registered: 0, shortlisted: 0, shared: 0, withResume: 0, complete: 0, recent: 0, departments: {}, skills: {}, review: {} };
+    const choices = { campus: new Set(), branch: new Set(), academic: new Set() };
     const selected = [];
     let count = 0;
     let pageCursor;
@@ -292,12 +353,23 @@ exports.careerBank = onCall({ timeoutSeconds: 120, memory: '512MiB' }, async ({ 
       if (pageCursor) query = query.startAfter(pageCursor);
       const page = await query.get();
       const batch = await Promise.all(page.docs.map(doc => staffRecord(doc.id, doc)));
+      const versionRows = action === 'directory' ? batch.filter(row => row?.primary) : [];
+      const states = versionRows.length ? await db.getAll(...versionRows.map(row =>
+        college.collection('resumeReviewVersions').doc(row.id + '~' + row.primary.id)), { fieldMask: ['status', 'reviewerName', 'publishedId'] }) : [];
+      const mapped = new Map(versionRows.map((row, index) => [row.id, states[index].data()]));
       for (const row of batch) {
         if (!row) continue;
         const { base, career } = row;
         const department = career.department || base.branch || 'Unspecified';
         const skills = (career.skills || []).map(item => item.name.toLowerCase());
         const resume = Boolean(row.primary || row.legacy);
+        const state = mapped.get(row.id);
+        const pending = row.primary && row.career.latestReview && row.career.latestReview.version !== row.primary.id ? 'Resubmitted' : 'Pending Review';
+        row.resumeReview = { status: !resume ? 'Not Uploaded' : state?.status || pending, reviewer: state?.reviewerName || '' };
+        metrics.review[row.resumeReview.status] = (metrics.review[row.resumeReview.status] || 0) + 1;
+        if (base.campus) choices.campus.add(base.campus);
+        if (base.branch) choices.branch.add(base.branch);
+        if (base.semester) choices.academic.add(String(Math.ceil(base.semester / 2)));
         metrics.shared++;
         if (resume) {
           metrics.withResume++;
@@ -314,7 +386,12 @@ exports.careerBank = onCall({ timeoutSeconds: 120, memory: '512MiB' }, async ({ 
             enumerable: true, configurable: true,
           });
         }
-        if (!includes([base.name, base.email, base.eligibilityNumber].join(' '), filter.search) ||
+        if (!includes([base.name, base.eligibilityNumber].join(' '), filter.search) ||
+            (filter.campus && canonicalCampus(base.campusId || base.campus, master) !== filter.campus) ||
+            !exact(lookup(master.branches, base.branchId || base.branch)?.id || base.branch, filter.branch) ||
+            (filter.queue === 'true' && ['Not Uploaded', 'Approved'].includes(row.resumeReview.status)) ||
+            (filter.history === 'true' && !row.career.latestReview) ||
+            !exact(row.resumeReview.status, filter.reviewStatus) ||
             (filter.department && !split(filter.department).includes(department.toLowerCase())) ||
             !exact(base.program, filter.degree) || !exact(base.batch, filter.graduation) ||
             !exact(Math.ceil(base.semester / 2), filter.academic) || !exact(career.backlogs, filter.backlogs) ||
@@ -339,13 +416,14 @@ exports.careerBank = onCall({ timeoutSeconds: 120, memory: '512MiB' }, async ({ 
       pageCursor = page.docs.at(-1).id;
     }
     if (action === 'matching') return { ids: selected };
-    const [registered, lists] = await Promise.all([
+    const [registered, lists] = scopedGrant ? [null, null] : await Promise.all([
       memberRef.where('collegeId', '==', member.collegeId).where('role', '==', 'student').where('active', '==', true).count().get(),
       shortlists.select('students').get(),
     ]);
-    metrics.registered = registered.data().count;
-    metrics.shortlisted = new Set(lists.docs.flatMap(doc => doc.get('students') || [])).size;
-    return { rows: selected.slice(0, limit), count, metrics, next: selected.length > limit ? selected[limit - 1].id : null };
+    metrics.registered = registered ? registered.data().count : metrics.shared;
+    metrics.shortlisted = lists ? new Set(lists.docs.flatMap(doc => doc.get('students') || [])).size : 0;
+    return { rows: selected.slice(0, limit), count, metrics, scoped: Boolean(scopedGrant), master: Object.fromEntries(Object.entries(choices).map(([key, set]) =>
+      [key, [...set].sort()])), next: selected.length > limit ? selected[limit - 1].id : null };
   }
   if (action === 'notes') {
     const student = safeId(data.student);
@@ -390,7 +468,7 @@ exports.careerBank = onCall({ timeoutSeconds: 120, memory: '512MiB' }, async ({ 
     if (format !== 'csv' && rows.length > 20) fail('resource-exhausted', 'Select up to 20 students per ZIP.');
     let skipped = students.length - rows.length;
     let success = rows.length;
-    let output = Buffer.from('\ufeff' + csv(rows));
+    let output = Buffer.from('\ufeff' + csv(rows, await readAcademicMaster(db)));
     if (format !== 'csv') {
       const zip = new JSZip();
       if (format === 'combined') zip.file('Student_Information.csv', output);
@@ -417,3 +495,6 @@ exports.careerBank = onCall({ timeoutSeconds: 120, memory: '512MiB' }, async ({ 
   fail('invalid-argument', 'Unknown Resume Bank operation.');
 });
 exports.userAccess = require('./user-access.cjs').userAccess;
+exports.campusAssistant = require('./campus-assistant.cjs').campusAssistant;
+exports.ojtManagement = require('./ojt.cjs').ojtManagement;
+exports.academicMaster = require('./academic-master.cjs').academicMaster;

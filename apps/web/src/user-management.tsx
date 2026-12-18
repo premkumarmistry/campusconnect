@@ -4,9 +4,10 @@ import { collection, doc, getDocs, limit, query, setDoc, startAfter, updateDoc, 
 import { FirebaseError } from 'firebase/app';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { createStaffLogin, type Identity } from './firebase';
-import { EmptyState, Notice, PageHeader } from './ui';
+import { BrandLoading, EmptyState, Notice, PageHeader } from './ui';
 
 export const permissions = {
+  ojt: 'OJT Management',
   resumes: 'Resume Bank',
   jobs: 'Create, publish and manage jobs',
   reports: 'View interest reports, student profiles and export CSV',
@@ -44,6 +45,7 @@ export function UserManagement({ identity, collegeId, rolesOnly }: {
   const [staffFilter, setStaffFilter] = useState('');
   const [staffAction, setStaffAction] = useState<'create' | 'assign'>('create');
   const [loginMode, setLoginMode] = useState<'setup' | 'manual'>('setup');
+  const [loadingDirectory, setLoadingDirectory] = useState(true);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const [message, setMessage] = useState<{ text: string; error?: boolean }>();
@@ -51,6 +53,7 @@ export function UserManagement({ identity, collegeId, rolesOnly }: {
 
   useEffect(() => {
     let current = true;
+    setLoadingDirectory(true);
     const rolesRef = collection(identity.db, 'colleges', collegeId, 'staffRoles');
     const staffQuery = query(collection(identity.db, 'memberships'), where('collegeId', '==', collegeId),
       where('role', 'in', ['admin', 'coordinator', 'staff']));
@@ -60,7 +63,7 @@ export function UserManagement({ identity, collegeId, rolesOnly }: {
         setRoles(list.map(item => ({ id: item.id, name: String(item.get('name')), permissions: readPermissions(item.get('permissions')) }))
           .sort((a, b) => a.name.localeCompare(b.name)));
         setStaff(members);
-      }).catch(() => { if (current) setMessage({ text: 'Could not load the directory. Try refreshing.', error: true }); });
+      }).catch(() => { if (current) setMessage({ text: 'Could not load the directory. Try refreshing.', error: true }); }).finally(() => { if (current) setLoadingDirectory(false); });
     return () => { current = false; };
   }, [identity, collegeId, rolesOnly, revision]);
 
@@ -166,6 +169,7 @@ export function UserManagement({ identity, collegeId, rolesOnly }: {
     <PageHeader title={rolesOnly ? 'Roles and permissions' : 'Staff management'} description={rolesOnly
       ? 'Define what staff can do in your college workspace.' : 'Create logins, send password resets, and assign workspace access.'}
       action={<button className="secondary" type="button" disabled={busy} onClick={() => setRevision(value => value + 1)}>Refresh</button>} />
+    <BrandLoading busy={loadingDirectory} label={rolesOnly ? "Loading roles" : "Loading staff directory"} />
     {message && <Notice error={message.error}>{message.text}</Notice>}
     {rolesOnly ? <div className="management-grid management-workbench">
       <section className="panel"><h2>Custom roles</h2>

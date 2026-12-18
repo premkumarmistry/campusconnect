@@ -1,3 +1,4 @@
+import { BrandLoading } from './ui';
 import { useEffect, useState } from 'react';
 import { doc, getDoc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore/lite';
 import type { Identity } from './firebase';
@@ -80,7 +81,7 @@ export function ApplicationAccess({ identity, collegeId, jobId, deadlineAt }: {
       {interested && <p role="status">Interest recorded. Submit your application on the employer’s site.</p>}
       {isClosed() ? <p>The application deadline has passed.</p> : (
         <>
-          {interested === undefined && !error && <p role="status">Checking application access…</p>}
+          {interested === undefined && !error && <BrandLoading busy compact label="Checking application access" />}
           {interested !== undefined && (
             <button className="primary" type="button" disabled={busy}
               onClick={() => void (interested ? openApplication() : recordInterest())}>

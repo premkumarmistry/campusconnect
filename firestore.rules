@@ -53,25 +53,76 @@ service cloud.firestore {
         && value.matches('.*[^\\s].*');
     }
 
+    function academicCatalogPath() {
+      return /databases/$(database)/documents/academicMaster/catalog;
+    }
+
+    function academicCatalog() {
+      let path = academicCatalogPath();
+      return exists(path) ? get(path).data : {
+        'campusAliases': {'pune':'PUNE','pimplegurav':'PUNE','punepimplegurav':'PUNE',
+          'kharghar':'KHARGHAR','navimumbaikharghar':'KHARGHAR','thane':'THANE','nagpur':'NAGPUR',
+          'mumbaielphinstone':'ELPHINSTONE','elphinstone':'ELPHINSTONE','puneaundh':'PUNE_AUNDH','puneaundhcentre':'PUNE_AUNDH','aundh':'PUNE_AUNDH',
+          'punenibm':'PUNE_NIBM','nibm':'PUNE_NIBM'},
+        'campusValues': {'PUNE':['PUNE','Pune','Pimple Gurav','Pune – Pimple Gurav','Pune Pimple Gurav'],
+          'KHARGHAR':['KHARGHAR','Kharghar','Navi Mumbai – Kharghar','Navi Mumbai Kharghar'], 'THANE':['THANE','Thane'],
+          'NAGPUR':['NAGPUR','Nagpur'],'ELPHINSTONE':['ELPHINSTONE','Elphinstone','Mumbai – Elphinstone','Mumbai Elphinstone'],
+          'PUNE_AUNDH':['PUNE_AUNDH','Pune Aundh','Aundh'],'PUNE_NIBM':['PUNE_NIBM','Pune NIBM','NIBM']},
+        'activeCampusIds':['PUNE','KHARGHAR','THANE','NAGPUR','ELPHINSTONE'], 'activePaths': [],
+        'activeCampusValues':['PUNE','Pune','Pimple Gurav','Pune – Pimple Gurav','Pune Pimple Gurav','KHARGHAR','Kharghar',
+          'Navi Mumbai – Kharghar','Navi Mumbai Kharghar','THANE','Thane','NAGPUR','Nagpur','ELPHINSTONE','Elphinstone','Mumbai – Elphinstone'],
+        'programmeSemesters': {'BTech':8,'MTech':4,'BBA':6,'MBA':4,'BDesign':6,'MDesign':8}
+      };
+    }
+
+    function canonicalCampus(raw, catalog) {
+      return raw is string ? catalog.campusAliases.get(raw.lower().replace('[^a-z0-9]', ''), '') : '';
+    }
+
     function completeProfile(data) {
       let fields = ['name', 'eligibilityNumber', 'campus', 'contactNumber', 'email', 'program', 'semester', 'branch', 'batch', 'updatedAt'];
-      let semesters = {'BTech': 8, 'MTech': 4, 'BBA': 6, 'MBA': 4, 'BDesign': 6, 'MDesign': 8};
-      return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+      let catalog = academicCatalog();
+      let programme = data.get('programmeId', data.get('program', ''));
+      let semesters = catalog.get('allProgrammeSemesters', catalog.programmeSemesters);
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['campusId','schoolId','programmeId','branchId','academicYear']))
         && validText(data.name, 100)
         && validText(data.eligibilityNumber, 40)
-        && data.campus in ['Thane', 'Kharghar', 'Pune', 'Nagpur']
+        && canonicalCampus(data.campus, catalog) != ''
         && data.contactNumber is string && data.contactNumber.matches('^[+]?[0-9]{7,15}$')
         && data.email == request.auth.token.email
-        && data.program is string && data.program in semesters
-        && data.semester is int && data.semester >= 1 && data.semester <= semesters[data.program]
+        && data.program is string && programme in semesters
+        && data.semester is int && data.semester >= 1 && data.semester <= semesters[programme]
         && validText(data.branch, 80)
         && data.batch is int && data.batch >= 2000 && data.batch <= 2100;
     }
 
     function validProfile(data) {
       let year = (request.time + duration.value(330, 'm')).year();
+      let catalog = academicCatalog();
       return completeProfile(data) && data.batch >= year && data.batch <= year + 4
+        && academicWriteAllowed(data, catalog)
         && data.updatedAt == request.time;
+    }
+
+    function academicWriteAllowed(data, catalog) {
+      let campus = canonicalCampus(data.campus, catalog);
+      let programme = data.get('programmeId', '');
+      let school = data.get('schoolId', '');
+      let branch = data.get('branchId', '');
+      let year = data.get('academicYear', 0);
+      return (!data.keys().hasAny(['schoolId','branchId']) && catalog.activePaths.size() == 0 && campus in catalog.activeCampusIds
+          && legacyBranchAllowed(data))
+        || (campus in catalog.activeCampusIds && data.get('campusId', '') == campus && programme == data.program
+          && school is string && branch is string && data.branch == branch
+          && (campus + '~' + school + '~' + programme + '~' + branch) in catalog.activePaths
+          && year is int && data.semester in [year * 2 - 1, year * 2]);
+    }
+
+    function legacyBranchAllowed(data) {
+      let roster = /databases/$(database)/documents/colleges/$(get(rosterEntry(request.auth.uid)).data.collegeId)/studentRoster/$(request.auth.token.email.lower());
+      return !exists(academicCatalogPath())
+        || (resource != null && resource.data.get('branch', '') == data.branch)
+        || (exists(roster) && get(roster).data.branch == data.branch);
     }
 
     function studentProfileComplete(uid) {
@@ -120,9 +171,9 @@ service cloud.firestore {
       allow create, update: if request.auth != null && rosterAdmin(collegeId)
         && request.resource.data.keys().hasOnly(['name', 'permissions'])
         && validText(request.resource.data.name, 60)
-        && request.resource.data.permissions is list && request.resource.data.permissions.size() <= 3
+        && request.resource.data.permissions is list && request.resource.data.permissions.size() <= 5
         && request.resource.data.permissions.size() == request.resource.data.permissions.toSet().size()
-        && request.resource.data.permissions.hasOnly(['jobs', 'reports', 'students', 'resumes']);
+        && request.resource.data.permissions.hasOnly(['jobs', 'reports', 'students', 'resumes', 'ojt']);
     }
 
     function assignedRole(collegeId, roleId) {
@@ -157,9 +208,10 @@ service cloud.firestore {
     function validCampuses(data) {
       let selected = data.get('eligibleCampuses', []);
       let legacy = data.get('eligibleCampus', '');
-      return legacy in ['', 'Thane', 'Kharghar', 'Pune', 'Nagpur']
-        && selected is list && selected.size() <= 4
-        && selected.hasOnly(['Thane', 'Kharghar', 'Pune', 'Nagpur'])
+      let catalog = academicCatalog();
+      return (legacy == '' || canonicalCampus(legacy, catalog) in catalog.activeCampusIds)
+        && selected is list && selected.size() <= 30
+        && selected.hasOnly(catalog.get('activeCampusValues', catalog.activeCampusIds))
         && selected.toSet().size() == selected.size()
         && (selected.size() == 0 || legacy == '');
     }
@@ -239,13 +291,31 @@ service cloud.firestore {
 
     function matchesEligibility(campuses, year) {
       let profile = get(/databases/$(database)/documents/students/$(request.auth.uid)).data;
-      return (campuses.size() == 0 || profile.campus in campuses)
+      let catalog = academicCatalog();
+      let campus = canonicalCampus(profile.campus, catalog);
+      return (campuses.size() == 0 || (campus != '' && (profile.campus in campuses ||
+        campuses.hasAny(catalog.campusValues.get(campus, [])))))
         && (year == '' || int(year) == profile.batch);
+    }
+
+    function ojtGate(collegeId, uid) {
+      return /databases/$(database)/documents/colleges/$(collegeId)/ojtGates/$(uid);
+    }
+
+    function placementAccessAvailable(collegeId, uid) {
+      let gate = ojtGate(collegeId, uid);
+      return !exists(gate) || placementGateAllows(get(gate).data);
+    }
+
+    function placementGateAllows(data) {
+      let mode = data.get('jobMode', 'automatic');
+      return mode != 'restricted' && (mode == 'granted'
+        || data.get('blockedAt', null) == null || request.time.toMillis() < data.blockedAt);
     }
 
     function studentAtCollege(collegeId, uid) {
       return approvedStudent(uid) && get(rosterEntry(uid)).data.collegeId == collegeId
-        && studentProfileComplete(uid);
+        && studentProfileComplete(uid) && placementAccessAvailable(collegeId, uid);
     }
 
     function validInterest(collegeId, jobId, uid, data) {
@@ -307,7 +377,10 @@ service cloud.firestore {
 
     match /students/{uid} {
       allow get: if approvedStudent(uid) || (request.auth != null && canReadStudentProfile(uid));
-      allow create, update: if approvedStudent(uid) && validProfile(request.resource.data);
+      allow create: if approvedStudent(uid) && validProfile(request.resource.data);
+      allow update: if approvedStudent(uid) && (validProfile(request.resource.data) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','eligibilityNumber','contactNumber','updatedAt'])
+          && completeProfile(request.resource.data) && request.resource.data.updatedAt == request.time));
 
       match /careerStatus/{kind} {
         allow get: if kind == 'resume' && approvedStudent(uid);
@@ -327,8 +400,16 @@ service cloud.firestore {
       }
     }
 
+    match /academicMaster/catalog {
+      allow get: if true;
+    }
+
     match /colleges/{collegeId}/registrationDecisions/{uid} {
       allow get: if ownsAccount(uid);
+    }
+
+    match /colleges/{collegeId}/ojtGates/{uid} {
+      allow get: if approvedStudent(uid) && get(rosterEntry(uid)).data.collegeId == collegeId;
     }
 
     match /colleges/{collegeId}/accessAssignments/{uid} {
@@ -337,16 +418,20 @@ service cloud.firestore {
     }
 
     match /colleges/{collegeId}/studentRoster/{email} {
-      allow get: if request.auth != null && staffPermission(collegeId, 'students');
+      allow get: if request.auth != null && (staffPermission(collegeId, 'students') ||
+        (approvedStudent(request.auth.uid) && email == request.auth.token.email.lower()
+          && get(rosterEntry(request.auth.uid)).data.collegeId == collegeId));
       allow list: if request.auth != null && request.query.limit <= 50 && staffPermission(collegeId, 'students');
       allow create, update: if request.auth != null && staffPermission(collegeId, 'students')
-        && request.resource.data.keys().hasOnly(['email', 'name', 'branch', 'branchKey', 'batch', 'updatedAt', 'updatedBy'])
+        && request.resource.data.keys().hasOnly(['email', 'name', 'branch', 'branchKey', 'batch', 'updatedAt', 'updatedBy',
+          'campus','school','program','semester','campusId','schoolId','programmeId','branchId','academicYear','academicReview'])
         && validText(email, 254) && email.matches('^[^@/\\s]+@[^@/\\s]+[.][^@/\\s]+$')
         && email == email.lower() && request.resource.data.email == email
         && request.resource.data.name is string && request.resource.data.name.size() <= 100
         && validText(request.resource.data.branch, 80)
         && request.resource.data.branchKey == request.resource.data.branch.lower()
         && request.resource.data.batch is int && request.resource.data.batch >= 2000 && request.resource.data.batch <= 2100
+        && request.resource.data.get('academicReview', false) is bool
         && request.resource.data.updatedAt == request.time && request.resource.data.updatedBy == request.auth.uid;
     }
 
@@ -361,6 +446,18 @@ service cloud.firestore {
         && validJobDraft(request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.version == resource.data.version + 1;
+    }
+
+    match /colleges/{collegeId}/jobShareCodes/{code} {
+      allow get: if request.auth != null && canReadPublishedJobs(collegeId);
+      allow create: if request.auth != null && jobStaff(collegeId)
+        && code.matches('~[A-Za-z0-9_-]{9}')
+        && request.resource.data.keys().hasOnly(['jobId'])
+        && request.resource.data.jobId is string
+        && request.resource.data.jobId.matches('[A-Za-z0-9_-]{1,128}')
+        && exists(publishedJob(collegeId, request.resource.data.jobId));
+      allow update: if request.auth != null && jobStaff(collegeId)
+        && request.resource.data == resource.data;
     }
 
     match /colleges/{collegeId}/publishedJobs/{jobId} {

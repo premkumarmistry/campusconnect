@@ -1,15 +1,17 @@
 import { createRoot } from 'react-dom/client';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { AccountGate } from './account';
+import { AcademicMasterProvider } from './academic-master';
 import { connectIdentity } from './firebase';
 import { jobs } from './jobs';
 import { LiveOverview } from './live-overview';
 import { OpportunityHistory } from './opportunity-history';
 import { DetailPage, Explore, PublishedJobs } from './opportunities';
-import { PortalFrame } from './ui';
+import { BrandLoading, PortalFrame } from './ui';
 import './styles.css';
 import './portal-design.css';
 import './live-overview.css';
+import './portal-refresh.css';
 
 const prototypeRoute = /^\/prototype\/?$/.test(location.pathname);
 const identity = prototypeRoute ? null : connectIdentity();
@@ -25,7 +27,7 @@ function App() {
       if (!(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute('download')) return;
       const url = new URL(link.href);
       if (url.origin !== window.location.origin || url.hash ||
-        !/^\/(?:account|career-profile|overview|opportunities\/?|saved\/?|tnp(?:\/overview|\/reports|\/resume-bank|\/users(?:\/(?:students|staff|roles|access))?|\/jobs(?:\/new)?)?|j\/[A-Za-z0-9_-]+\/?)?$/.test(url.pathname)) return;
+        !/^\/(?:account|career-profile|my-resume|assistant|ojt|overview|opportunities\/?|saved\/?|tnp(?:\/overview|\/reports|\/assistant|\/resume-bank|\/academic-master|\/ojt|\/users(?:\/(?:students|staff|roles|access))?|\/jobs(?:\/new)?)?|j\/[A-Za-z0-9_~-]+\/?)?$/.test(url.pathname)) return;
       event.preventDefault();
       if (url.href === window.location.href) return;
       window.history.pushState(null, '', url);
@@ -40,7 +42,7 @@ function App() {
       window.removeEventListener('popstate', syncPath);
     };
   }, []);
-  const token = path.match(/^\/j\/([A-Za-z0-9_-]+)\/?$/)?.[1];
+  const token = path.match(/^\/j\/([A-Za-z0-9_~-]+)\/?$/)?.[1];
 
   if (identity) {
     return <AccountGate identity={identity} path={path} renderStudent={(collegeId, profile) =>
@@ -59,4 +61,5 @@ function App() {
 }
 
 createRoot(document.getElementById('root')!).render(prototypeRoute
-  ? <Suspense fallback={<main className="shell">Loading prototype…</main>}><Prototype /></Suspense> : <App />);
+  ? <Suspense fallback={<main className="shell"><BrandLoading busy label="Loading prototype" /></main>}><Prototype /></Suspense>
+  : <AcademicMasterProvider identity={identity}><App /></AcademicMasterProvider>);

@@ -1,0 +1,9 @@
+.resume-target-form { border: 0; padding: 0; }
+.resume-target-form fieldset { min-width: 0; border-color: var(--border); border-radius: .5rem; }
+.resume-target-form legend { font-weight: 700; }
+.resume-target-form select { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.account-profile-dialog:has(.resume-target-form) .account-profile-dialog__header {
+  position: sticky; top: 0; z-index: 2; background: var(--surface);
+}
+.resume-target-footer { display: flex; justify-content: flex-end; gap: .5rem; position: sticky; bottom: -1.25rem;
+  padding: .7rem 0; background: var(--surface); border-top: 1px solid var(--border); }
